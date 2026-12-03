@@ -38,6 +38,16 @@ return [
     'pool_max' => null,
 
     /*
+     | A request starts with the app as boot left it, so what a thread does before
+     | its requests no request does again. The models of app/Models are always
+     | booted then. Each path named here is requested once as well (a GET, by each
+     | thread, before it serves), so what a request builds on its way is built
+     | already: ['/', '/login']. Name pages that any visitor gets: what a warm
+     | request left in the app is where every request starts.
+     */
+    'warm' => [],
+
+    /*
      | The leak watch: after every request, log what the requests share and one of
      | them changed (the contents of PHP's own collections, properties that were
      | added to an object). For development: it looks at every object of the app.

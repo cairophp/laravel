@@ -69,20 +69,70 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
 | `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server |
+| `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
 | `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
-| | `--serve` | `octane` | How a request reaches Laravel, see below (`octane`, `kernel`, `router`) |
+| | `--serve` | `kernel` | How a request reaches Laravel, see below (`kernel`, `octane`, `router`) |
 | | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
 
 An option of `cairo:serve` wins over the configuration file, also when the configuration is
 cached.
 
-### Three ways to serve a request
+### A new world for each request
+
+A request runs in a **new** world, through Laravel's HTTP kernel: it starts with the app as boot
+left it, as under PHP-FPM, and what it did to the app is gone when it ends. Nothing has to be
+reset, so there is no list of resets that a package can be missing from.
+
+That is `--serve=kernel`, the default. Two others are there to compare with:
 
 | `--serve` | A request runs | Its state afterwards |
 |-----------|----------------|----------------------|
-| `octane` | Octane's worker, unchanged, in a world that is used again | Kept for the next request of the same world, and reset by Octane's listeners, as in an Octane worker. What listens to Octane's events goes on working |
-| `kernel` | Laravel's HTTP kernel, without Octane, in a new world | Dropped. Every request starts with the app as boot left it, as under PHP-FPM, so nothing has to be reset. Slower on real routes: what a request caches in the app is gone with it |
-| `router` | The router, without the kernel | As `kernel`. The global middleware and the terminating callbacks do not run: this one is here to measure what the kernel costs, not to serve an app |
+| `kernel` | Laravel's HTTP kernel, in a new world | Dropped with the world |
+| `octane` | Octane's worker, unchanged, in a world that is used again | Kept for the next request of the same world, and reset by Octane's listeners, as in an Octane worker: what is on no list of resets stays |
+| `router` | The router, without the kernel, in a new world | As `kernel`. The global middleware and the terminating callbacks do not run: this one is here to measure what the kernel costs, not to serve an app |
+
+Both ways were measured before one became the default, on isolation and on speed.
+
+Isolation: `tests/fixture/isolation-routes.php` has one request set state in 28 places where
+code keeps it, and a later request say what it still finds. With a new world it finds 5, all of
+them PHP's own state of a thread, which no option gives a request for itself (a static variable
+of a function, a global variable, the time zone, an `ini_set()`, `error_reporting()`). With
+Octane's resets it finds 16: those 5, and a static property of an app class, a property of a
+service that boot made, an event listener, a macro, `Model::unguard()`,
+`Model::preventLazyLoading()`, Carbon's test time, `Number`'s locale, data shared with the
+views, the query log switch and the count of open transactions.
+
+Speed (cloud VM, PHP 8.6, a Laravel 13 app, one PHP thread with 64 requests at once;
+microseconds of the thread for a request, median of four runs):
+
+| | hello | Two queries | Queries and an HTTP call |
+|---|---|---|---|
+| Octane's worker in a world that is used again | 794 | 2,182 | 3,614 |
+| A new world, nothing done before the requests | 488 | 2,595 | 4,148 |
+| **A new world after the warm boot (the default)** | **483** | **1,928** | **3,089** |
+| A new world after the warm boot and three warm paths | 462 | 1,622 | 3,076 |
+| For the bound: a world that is used again, with no reset at all | 369 | 1,642 | 3,356 |
+
+The suite of an app with 46 packages gives 1,664 of 1,664 checks right with each of them.
+
+### Warm boot
+
+A new world costs a few microseconds. What costs is what Laravel does at first use and then
+remembers: a model's boot, the inflector behind its table name, a service the container builds, a
+compiled route. A request that starts with the app as boot left it does those again, so the
+thread does them **once, before its requests**, and every world starts with them done:
+
+- Always: the Eloquent models of `app/Models` are booted, with the inflector, and the object of
+  the default database connection is made (it connects at its first query). No request is
+  involved, so nothing of a request is left in the app.
+- With `warm` in `config/cairo.php` (or `--warm=/ --warm=/login`): each thread also requests
+  those paths once, through the HTTP kernel, before it serves. Whatever a request builds on its
+  way is then built. Afterwards the container holds what it held before (the instances the warm
+  requests made are forgotten, the scoped ones too, and the auth guards), as at the end of a
+  request's lifecycle. What a warm request left elsewhere, in a static or in a service that boot
+  made, is where every request starts: name pages that any visitor gets, run the app's tests
+  against the server, and let `--leaks` tell what the requests share. A warm path that fails is
+  logged (`warm: GET /x answered 500`) and the server serves without it.
 
 ## Connection pools
 
@@ -173,6 +223,9 @@ have for itself:
   `SplObjectStorage`), and properties added to an object that its class does not declare. `-v`
   lists the ones the app has.
 - Static variables of functions and methods, and global variables.
+- What PHP has once for a thread: the time zone of `date_default_timezone_set()`, a setting of
+  `ini_set()`, `error_reporting()`. A request that changes one changes it for the requests
+  beside it and after it.
 - An object that boot made and that nothing reachable from the container or a static property
   holds.
 - What a library keeps in C (a connection of an extension that boot opened). The database
@@ -196,7 +249,10 @@ started, and 1,654 to 1,658 of the 1,664 checks were right.
 `tests/ServerTest.php` serves a real Laravel app and checks that requests running at once in one
 app each keep their own user, route, request, URL, configuration, locale, view data, container
 instance, database transaction and what a closure captured, and that the leak watch names what
-they do share. `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
+they do share. `tests/IsolationTest.php` checks that a
+request finds nothing in the app of what an earlier one set in 28 places, that the models are
+booted before the first request, and that every request starts with what a warm request left.
+`tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
 thread boots the app again) and stops. `tests/ConcurrencyTest.php` checks that the tasks of
 `Concurrency::run()` overlap and each have their own state.
 

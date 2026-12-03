@@ -147,3 +147,5 @@ Route::get('/cairo-test/concurrency-timeout', function () {
     }
     return ['timed_out' => false];
 });
+
+require __DIR__ . '/isolation-routes.php';

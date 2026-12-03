@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cairo\Laravel\Tests;
+
+/**
+ * A request starts with the app as boot left it: nothing that an earlier
+ * request did to the app is there, and what the thread did before its
+ * requests (the warm boot) is.
+ */
+final class IsolationTest extends ServerCase
+{
+    /** What PHP itself has once for a thread: no world has its own of these. */
+    private const THE_THREADS = [
+        'a static variable of a function',
+        'a global variable',
+        'the time zone (date_default_timezone_set)',
+        'an ini setting (ini_set)',
+        'error_reporting()',
+    ];
+
+    public function testARequestLeavesNothingInTheAppForTheNextOne(): void
+    {
+        $this->start('--in-flight=1');
+        self::assertSame([], $this->json('/cairo-test/probe'));
+        $this->json('/cairo-test/dirty');
+        self::assertSame(self::THE_THREADS, $this->json('/cairo-test/probe'));
+    }
+
+    public function testModelsAndTheDefaultConnectionAreMadeBeforeTheFirstRequest(): void
+    {
+        $this->start('--in-flight=1');
+        $warmed = $this->json('/cairo-test/warmed');
+        self::assertContains('App\\Models\\User', $warmed['models']);
+        self::assertTrue($warmed['inflector']);
+        self::assertCount(1, $warmed['connections']);
+    }
+
+    public function testEveryRequestStartsWithWhatAWarmRequestLeft(): void
+    {
+        $this->start('--in-flight=1', '--warm=/cairo-test/counted', '--warm=/cairo-test/whoami');
+        // One from the warm request and one of its own, however many came before.
+        self::assertSame(['count' => 2], $this->json('/cairo-test/counted'));
+        self::assertSame(['count' => 2], $this->json('/cairo-test/counted'));
+        $this->json('/cairo-test/dirty');
+        self::assertSame(self::THE_THREADS, $this->json('/cairo-test/probe'));
+        self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
+    }
+
+    public function testAWarmPathThatFailsIsLoggedAndTheServerServes(): void
+    {
+        $this->start('--warm=/cairo-test/fails');
+        self::assertSame([200, 'hello'], $this->get('/cairo-test/hello'));
+        self::assertStringContainsString('warm: GET /cairo-test/fails answered 500', self::$server->getOutput() . self::$server->getErrorOutput());
+    }
+}
