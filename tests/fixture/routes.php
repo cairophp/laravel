@@ -86,3 +86,7 @@ Route::get('/cairo-test/shared/{value}', function (int $value) {
 
 require __DIR__ . '/pool-routes.php';
 require __DIR__ . '/redis-routes.php';
+
+// When this thread's app booted: another value after `cairo:reload`.
+$booted = hrtime(true);
+Route::get('/cairo-test/booted', fn () => ['booted' => $booted]);

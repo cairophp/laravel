@@ -7,6 +7,9 @@ namespace Cairo\Laravel;
 use ArrayObject;
 use Cairo\Pool;
 use Closure;
+use Illuminate\Foundation\Application;
+use Illuminate\Redis\Connectors\PredisConnector;
+use Illuminate\Redis\RedisManager;
 use Throwable;
 
 /**
@@ -55,6 +58,32 @@ final class Pools
             maxLifetime: (float) ($settings['lifetime'] ?? 0),
             maxIdleTime: (float) ($settings['idle_time'] ?? 0),
         );
+    }
+
+    /**
+     * From here on $laravel takes its database connections and its Predis
+     * clients from the thread's pools. The connections that boot made are
+     * made again, from the pools.
+     *
+     * @param string $hold request (a request keeps its database connection) or statement (it goes back after each one)
+     * @param int $max the connections the thread opens to one server
+     */
+    public static function install(Application $laravel, string $hold, int $max): void
+    {
+        Database\DatabasePools::install(['hold' => $hold, 'max' => $max]);
+        $pooled = static function (RedisManager $redis) use ($max): void {
+            $redis->extend('predis', static fn () => new Redis\PooledPredisConnector(new PredisConnector(), ['max' => $max]));
+        };
+        $laravel->afterResolving('redis', $pooled);
+        if ($laravel->resolved('db')) {
+            $db = $laravel->make('db');
+            array_map($db->purge(...), array_keys($db->getConnections()));
+        }
+        if ($laravel->resolved('redis')) {
+            $redis = $laravel->make('redis');
+            $pooled($redis);
+            array_map($redis->purge(...), array_keys($redis->connections() ?? []));
+        }
     }
 
     /** @return array<string, array{open: int, idle: int, waiting: int, max: int}> what each pool of the thread holds */

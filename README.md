@@ -7,8 +7,8 @@ app: its own values for everything the app's objects and static properties hold.
 Laravel, in Octane or in a package is replaced or patched for it.
 
 **Not a release yet.** It needs a Cairo with `Cairo\World::keep()`
-([cairophp/cairo#138](https://github.com/cairophp/cairo/pull/138)), which no Cairo release has.
-To serve a Laravel app on Cairo today, use
+([cairophp/cairo#138](https://github.com/cairophp/cairo/pull/138), merged, in the release after
+0.11.0). To serve a Laravel app on a released Cairo today, use
 [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane driver.
 
 ## The idea
@@ -37,22 +37,44 @@ The package is not on Packagist.
 ```sh
 composer config repositories.cairo-laravel vcs https://github.com/cairophp/laravel
 composer require cairophp/laravel:dev-main
-php artisan cairo:shared --workers=4 --concurrency=64 -v
+php artisan cairo:install
+php artisan cairo:serve
 ```
 
-| Option | What it does |
-|--------|--------------|
-| `--host`, `--port` | Where to listen (127.0.0.1:8000) |
-| `--workers` | PHP threads, each with one booted app (`auto`: one for each CPU) |
-| `--concurrency` | Requests a thread serves at once in its app (8) |
-| `--max-requests` | Requests for each of them before the thread is replaced (500) |
-| `--serve` | How a request is served, see below (`octane`, `kernel`, `router`) |
-| `--pool` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request` (the default), `statement` or `off` |
-| `--pool-max` | The connections a thread opens to one server (the concurrency) |
-| `--binary` | The path to the cairo binary |
+`cairo:install` publishes two files into the app:
 
-With `-v` each thread logs how many objects it found, how many values a request has of its own,
-and what stays one for all requests.
+- `server.php` in the app's root, the Cairo declaration. `cairo:serve` runs
+  `cairo serve server.php`, and so can a container or a service file, with no artisan in between.
+  It is yours: Laravel answers from the fallback route, so routes of your own on `$http` (a
+  WebSocket endpoint, a health check) and other servers on `$app` (gRPC) go next to it.
+- `config/cairo.php`, what the runtime reads when a thread boots the app.
+
+| Command | What it does |
+|---------|--------------|
+| `cairo:install` | Publishes `server.php` and `config/cairo.php` (`--force` overwrites them) |
+| `cairo:serve` | Runs the server in the foreground. `--watch` reloads the app when its files change; `-v` has each thread log how many objects it found, how many values a request has of its own, and what stays one for all requests |
+| `cairo:reload` | New threads boot the app again and take over; the requests in flight end on the old ones. For new code after a deploy. A change of the address or of the number of threads needs a restart |
+| `cairo:stop` | Stops the server once the requests it holds have ended |
+| `cairo:status` | Says whether the server is running, with exit code 0 or 1 |
+
+`cairo:reload`, `cairo:stop` and `cairo:status` find the server that `cairo:serve` started through
+a file in `storage/logs`. A server that was started with `cairo serve server.php` directly takes
+the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
+
+| `config/cairo.php` | `cairo:serve` | Default | Meaning |
+|--------------------|---------------|---------|---------|
+| `host`, `port` | `--host`, `--port` | 127.0.0.1, 8000 | Where the server listens |
+| `threads` | `--threads` | `auto` | PHP threads, each with one booted app (`auto`: one for each CPU) |
+| `in_flight` | `--in-flight` | 8 | Requests a thread runs at once, each in a world on the thread's app |
+| `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
+| `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
+| `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server |
+| `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
+| | `--serve` | `octane` | How a request reaches Laravel, see below (`octane`, `kernel`, `router`) |
+| | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
+
+An option of `cairo:serve` wins over the configuration file, also when the configuration is
+cached.
 
 ### Three ways to serve a request
 
@@ -129,7 +151,8 @@ have for itself:
 - What a library keeps in C (a connection of an extension that boot opened). The database
   connections and Redis connections of Laravel are closed after boot.
 
-`CAIRO_LARAVEL_LEAKS=1` looks after every request and logs each find once: a property that was
+The leak watch (`leaks` in `config/cairo.php`, or `cairo:serve --leaks`) looks after every
+request and logs each find once: a property that was
 added to an object of the app or the contents of one of PHP's collections that a request
 changed, and a property of the booted app that changed outside every world. It reads every
 object of the app each time, so it is for a test run.
@@ -146,7 +169,8 @@ started, and 1,654 to 1,658 of the 1,664 checks were right.
 `tests/ServerTest.php` serves a real Laravel app and checks that requests running at once in one
 app each keep their own user, route, request, URL, configuration, locale, view data, container
 instance, database transaction and what a closure captured, and that the leak watch names what
-they do share.
+they do share. `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
+thread boots the app again) and stops.
 
 ```sh
 tests/fixture/setup.sh /tmp/app

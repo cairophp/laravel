@@ -9,3 +9,4 @@ cd "$dir"
 composer config repositories.cairo-laravel "{\"type\":\"path\",\"url\":\"$pkg\",\"options\":{\"symlink\":true}}"
 composer require cairophp/laravel:@dev --no-interaction --quiet
 printf "\nrequire '%s/tests/fixture/routes.php';\n" "$pkg" >> routes/web.php
+php artisan cairo:install

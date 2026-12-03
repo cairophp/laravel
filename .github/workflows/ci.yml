@@ -19,5 +19,5 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           tools: composer
-      - run: find src bin tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: find src stubs config tests -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: composer validate --strict
