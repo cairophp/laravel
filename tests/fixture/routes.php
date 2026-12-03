@@ -90,3 +90,60 @@ require __DIR__ . '/redis-routes.php';
 // When this thread's app booted: another value after `cairo:reload`.
 $booted = hrtime(true);
 Route::get('/cairo-test/booted', fn () => ['booted' => $booted]);
+
+// Concurrency::run(): three tasks that each wait 200 ms. A task has its own
+// state, Laravel's Context of the request, and nothing else of the request.
+Route::get('/cairo-test/concurrency/{id}', function (int $id) {
+    auth()->setUser(new GenericUser(['id' => $id]));
+    \Illuminate\Support\Facades\Context::add('trace', "trace-{$id}");
+    $start = microtime(true);
+    $results = \Illuminate\Support\Facades\Concurrency::run([
+        'sets' => function () use ($id) {
+            app()->instance('cairo.test.task', $id);
+            config(['app.name' => "task-{$id}"]);
+            usleep(200_000);
+            return ['id' => $id, 'user' => auth()->id(), 'trace' => \Illuminate\Support\Facades\Context::get('trace'), 'name' => config('app.name')];
+        },
+        'looks' => function () {
+            usleep(200_000);
+            return ['bound' => app()->bound('cairo.test.task'), 'name' => config('app.name')];
+        },
+        'object' => function () use ($id) {
+            usleep(200_000);
+            return new GenericUser(['id' => $id * 2]);
+        },
+    ]);
+    return [
+        'driver' => config('concurrency.default'),
+        'ms' => (int) ((microtime(true) - $start) * 1000),
+        'sets' => $results['sets'], 'looks' => $results['looks'], 'object' => $results['object']->getAuthIdentifier(),
+        'keys' => array_keys($results),
+        'after' => ['user' => auth()->id(), 'bound' => app()->bound('cairo.test.task'), 'name' => config('app.name')],
+    ];
+});
+// A task that throws: the caller gets its exception, after the other task has ended.
+Route::get('/cairo-test/concurrency-fails', function () {
+    $ended = new ArrayObject();
+    try {
+        \Illuminate\Support\Facades\Concurrency::run([
+            fn () => throw new DomainException('the task failed'),
+            function () use ($ended) {
+                usleep(100_000);
+                $ended[] = 'second';
+            },
+        ]);
+    } catch (DomainException $e) {
+        return ['caught' => $e->getMessage(), 'ended' => $ended->getArrayCopy()];
+    }
+    return ['caught' => null];
+});
+// Tasks that take longer than the call gives them.
+Route::get('/cairo-test/concurrency-timeout', function () {
+    $start = microtime(true);
+    try {
+        \Illuminate\Support\Facades\Concurrency::run([fn () => usleep(2_000_000)], \Carbon\CarbonInterval::milliseconds(100));
+    } catch (\Cairo\Context\DeadlineExceeded $e) {
+        return ['timed_out' => true, 'ms' => (int) ((microtime(true) - $start) * 1000)];
+    }
+    return ['timed_out' => false];
+});

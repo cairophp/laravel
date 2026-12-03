@@ -137,6 +137,33 @@ PostgreSQL; elsewhere a request keeps its connection. The tasks of one request
 (`Octane::concurrently()`) each get a connection of their own, but share the `Connection`
 object and so its count of open transactions: a transaction belongs in one task.
 
+## Concurrency
+
+Laravel's `Concurrency::run()` works as it is written, and without processes. On a Cairo thread
+the runtime adds a `cairo` driver and makes it the default where the configuration names
+`process` or `fork` (a `sync` or a driver of your own stays):
+
+```php
+[$users, $orders] = Concurrency::run([
+    fn () => User::count(),
+    fn () => Order::where('status', 'open')->count(),
+]);
+```
+
+Each task is a fiber of the thread that runs the request, so their waits overlap, and each has a
+world of its own on the thread's app:
+
+- A task starts with the app as boot left it, as a task of Laravel's process driver starts with a
+  new app, and what it does to the app is gone with it. It has the request's `Context` (Laravel's,
+  as with the process driver) and nothing else of the request: not its user, not its route.
+- Its database statements run on a connection of its own from the thread's pool, beside the
+  request's, so two queries of one request really run at once.
+- Nothing is serialized: a task returns its result as it is, also an object or a closure.
+- A task that throws gives the caller its own exception, once the other tasks have ended. With a
+  timeout (Laravel 13) the tasks are given up and `Cairo\Context\DeadlineExceeded` is thrown.
+
+`Octane::concurrently()` is not on this driver yet.
+
 ## What stays shared
 
 Each request has its own values for declared properties and static properties. What it does not
@@ -170,7 +197,8 @@ started, and 1,654 to 1,658 of the 1,664 checks were right.
 app each keep their own user, route, request, URL, configuration, locale, view data, container
 instance, database transaction and what a closure captured, and that the leak watch names what
 they do share. `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
-thread boots the app again) and stops.
+thread boots the app again) and stops. `tests/ConcurrencyTest.php` checks that the tasks of
+`Concurrency::run()` overlap and each have their own state.
 
 ```sh
 tests/fixture/setup.sh /tmp/app

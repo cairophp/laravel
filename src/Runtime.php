@@ -59,6 +59,7 @@ final class Runtime
         if ($settings->pool !== 'off') {
             Pools::install($laravel, $settings->pool, $settings->poolMax);
         }
+        Concurrency\CairoDriver::install($laravel);
         return new self($worker, $client, $settings);
     }
 

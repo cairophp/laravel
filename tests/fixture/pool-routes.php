@@ -74,3 +74,18 @@ Route::get('/cairo-test/pool/insert/{i}', function (int $i) use ($db) {
 Route::get('/cairo-test/pool/rows', fn () => $db()->table('cairo_pool_test')->orderBy('id')->pluck('id')->all());
 
 Route::get('/cairo-test/pool/stats', fn () => array_values(Pools::stats()));
+
+// Concurrency::run(): each task's statements run on a connection of its own
+// from the pool, at once, beside the connection the request itself has.
+Route::get('/cairo-test/pool/concurrency', function () use ($db, $on) {
+    $mine = $on();
+    $sleep = $db()->getDriverName() === 'pgsql' ? 'select pg_sleep(0.2)' : 'select sleep(0.2)';
+    $task = static function () use ($db, $on, $sleep): int {
+        $id = $on();
+        $db()->select($sleep);
+        return $id;
+    };
+    $start = microtime(true);
+    $ids = \Illuminate\Support\Facades\Concurrency::run([$task, $task, $task]);
+    return ['mine' => $mine, 'tasks' => $ids, 'ms' => (int) ((microtime(true) - $start) * 1000), 'still' => $on()];
+});
