@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Cairo\Laravel;
 
 use Cairo\App;
+use Cairo\Http\Adapter;
 use Cairo\Http\Request;
 use Cairo\Http\Response;
 use Cairo\Http\Server;
 use Cairo\World;
+use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Application;
-use Laravel\Octane\ApplicationFactory;
-use Laravel\Octane\Worker;
+use Illuminate\Foundation\Bootstrap\RegisterProviders;
+use Illuminate\Foundation\Bootstrap\SetRequestForConsole;
+use Illuminate\Http\Request as LaravelRequest;
 use RuntimeException;
 use Throwable;
 
@@ -26,15 +29,14 @@ use Throwable;
  *
  * boot() boots ONE Laravel app for the thread, outside every world. serve()
  * keeps the objects the app is made of (SharedApp) and answers every request
- * that no other route of $http takes, each in a world on that one app.
+ * that no other route of $http takes, each in a new world on that one app:
+ * a request starts with the app as boot left it, and what it did to the app
+ * is gone with its world.
  */
 final class Runtime
 {
-    private function __construct(
-        private readonly Worker $worker,
-        private readonly Client $client,
-        public readonly Settings $settings,
-    ) {
+    private function __construct(private readonly Application $laravel, public readonly Settings $settings)
+    {
     }
 
     /** Boots the Laravel app of $basePath on this thread and reads its config/cairo.php. */
@@ -43,24 +45,30 @@ final class Runtime
         if (!method_exists(World::class, 'keep')) {
             throw new RuntimeException('cairophp/laravel needs a Cairo with Cairo\\World::keep(): a release after 0.11.0.');
         }
-        // What Octane's own servers give their workers: packages ask for it to know that the app lives on.
+        if (!is_file($file = $basePath . '/bootstrap/app.php')) {
+            throw new RuntimeException("{$basePath} has no bootstrap/app.php: it is not the root of a Laravel app.");
+        }
+        // What Octane's servers give their workers: Laravel and packages ask for it to know that the app lives on.
         $_SERVER['LARAVEL_OCTANE'] = $_ENV['LARAVEL_OCTANE'] = 1;
         $_ENV['APP_RUNNING_IN_CONSOLE'] = false;
-        $client = new Client();
-        $worker = new Worker(new ApplicationFactory($basePath), $client);
-        $worker->boot();
-        $laravel = $worker->application();
+        $laravel = require $file;
+        // Providers ask for the request while they register: the console's stands in until a request comes.
+        $laravel->beforeBootstrapping(RegisterProviders::class, static function (Application $laravel): void {
+            (new SetRequestForConsole())->bootstrap($laravel);
+        });
+        $laravel->make(Kernel::class)->bootstrap();
+        $laravel->loadDeferredProviders();
         // An app that Composer did not tell of this package gets its provider here.
         if ($laravel->getProvider(CairoServiceProvider::class) === null) {
             $laravel->register(CairoServiceProvider::class);
         }
         $settings = Settings::from((array) $laravel->make('config')->get('cairo', []), getenv());
-        // Connections come from pools of the thread: no world owns one, so an idle world holds none.
+        // Connections come from pools of the thread: no world owns one.
         if ($settings->pool !== 'off') {
             Pools::install($laravel, $settings->pool, $settings->poolMax);
         }
         Concurrency\CairoDriver::install($laravel);
-        return new self($worker, $client, $settings);
+        return new self($laravel, $settings);
     }
 
     /** Where the HTTP server listens: host and port of config/cairo.php, or of `cairo:serve`. */
@@ -71,7 +79,7 @@ final class Runtime
 
     public function laravel(): Application
     {
-        return $this->worker->application();
+        return $this->laravel;
     }
 
     /**
@@ -82,50 +90,50 @@ final class Runtime
     public function serve(App $app, Server $http): void
     {
         $settings = $this->settings;
+        $laravel = $this->laravel;
         $app->threads($settings->threads ?: 'auto');
         $app->concurrency('fibers');
         $app->maxInFlight($settings->inFlight);
         $app->maxRequests($settings->maxRequests * $settings->inFlight);
-        $http->publicDir($this->laravel()->publicPath());
+        $http->publicDir($laravel->publicPath());
 
-        // octane: Octane's worker, unchanged, in a world that is used again. kernel: a
-        // new world for each request, through Laravel's HTTP kernel, so every request
-        // starts with the app as boot left it. router: as kernel, straight to the
-        // router, to measure what the kernel costs.
-        $octane = $settings->serve === 'octane';
         // Before the app's objects are kept: what is done here every world starts with.
-        Warm::app($this->laravel());
-        foreach (Warm::paths($this->laravel(), $settings->warm) as $line) {
+        Warm::app($laravel);
+        foreach (Warm::paths($laravel, $settings->warm) as $line) {
             error_log("warm: $line");
         }
-        $shared = new SharedApp($this->worker, reuse: $octane, watch: $settings->leaks);
+        $shared = new SharedApp($laravel, watch: $settings->leaks);
         if (getenv('CAIRO_LARAVEL_VERBOSE')) {
-            error_log("one app for the thread ({$settings->serve}): {$shared->objects} objects found, {$shared->slots} values in a world");
+            error_log("one app for the thread: {$shared->objects} objects found, {$shared->slots} values in a world");
             foreach ($shared->shared as $what => $count) {
                 error_log("one for all requests: $what ($count)");
             }
         }
-        $client = $this->client;
-        $resolver = new Resolver(kernel: $settings->serve === 'kernel');
-        $leaks = $shared->leaks;
-        $http->fallback(static function (Request $req) use ($shared, $client, $resolver, $octane, $leaks): Response {
+        $http->fallback(static function (Request $req) use ($shared, $laravel): Response {
             try {
-                return $shared->with(static function (Worker $worker) use ($client, $resolver, $octane, $req): Response {
-                    try {
-                        return $octane ? $client->handle($worker, $req) : $resolver->handle($worker->application(), $req);
-                    } catch (Throwable $e) {
-                        report($e);
-                        return Client::serverError('Internal Server Error');
-                    } finally {
-                        $octane && $worker->operationReleased();
-                    }
-                });
+                return (new World())->run(static fn (): Response => self::answer($laravel, $req));
             } finally {
                 // Outside every world again: what the requests share is looked at from here.
-                foreach ($leaks?->check() ?? [] as $line) {
+                foreach ($shared->leaks?->check() ?? [] as $line) {
                     error_log("leak watch: $line");
                 }
             }
         });
+    }
+
+    /** Laravel's whole way for a request: the HTTP kernel with its middleware, the router, terminate(). */
+    private static function answer(Application $laravel, Request $req): Response
+    {
+        try {
+            $request = Adapter::toSymfony($req, LaravelRequest::class);
+            $kernel = $laravel->make(Kernel::class);
+            $response = $kernel->handle($request);
+            $out = Adapter::fromSymfony($response, $request);
+            $kernel->terminate($request, $response);
+            return $out;
+        } catch (Throwable $e) {
+            report($e);
+            return new Response(500, ['Content-Type' => ['text/plain; charset=utf-8']], 'Internal Server Error');
+        }
     }
 }

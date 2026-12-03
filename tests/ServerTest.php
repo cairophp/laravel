@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Tests;
 
-use PHPUnit\Framework\Attributes\DataProvider;
-
 /** One booted app for the requests a thread runs at once: each keeps its own state. */
 final class ServerTest extends ServerCase
 {
@@ -16,26 +14,18 @@ final class ServerTest extends ServerCase
         self::assertSame(404, $this->get('/cairo-test/nothing')[0]);
     }
 
-    /** @return array<string, array{0: string}> */
-    public static function serves(): array
+    public function testStateDoesNotCarryOver(): void
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel'], 'router' => ['router']];
-    }
-
-    #[DataProvider('serves')]
-    public function testStateDoesNotCarryOver(string $serve): void
-    {
-        $this->start('--in-flight=1', "--serve={$serve}");
+        $this->start('--in-flight=1');
         self::assertSame(['user' => 7], $this->json('/cairo-test/login/7'));
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
         $this->json('/cairo-test/mixed/3');
         self::assertSame(['config' => 'Laravel', 'instance' => false], $this->json('/cairo-test/left'));
     }
 
-    #[DataProvider('serves')]
-    public function testRequestsAtOnceInOneAppHaveTheirOwnState(string $serve): void
+    public function testRequestsAtOnceInOneAppHaveTheirOwnState(): void
     {
-        $this->start('--in-flight=8', "--serve={$serve}");
+        $this->start('--in-flight=8');
         $start = microtime(true);
         $answers = $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/mixed/{$i}", range(1, 40)));
         $took = microtime(true) - $start;
@@ -63,10 +53,9 @@ final class ServerTest extends ServerCase
      * object of the app is: the closure names the app's object, and the
      * values of that object are the world's.
      */
-    #[DataProvider('serves')]
-    public function testWhatAClosureCapturedIsTheRequestsOwn(string $serve): void
+    public function testWhatAClosureCapturedIsTheRequestsOwn(): void
     {
-        $this->start('--in-flight=8', "--serve={$serve}");
+        $this->start('--in-flight=8');
         $answers = array_map(
             static fn (string $answer): array => json_decode($answer, true),
             $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/captured/{$i}", range(1, 8)))

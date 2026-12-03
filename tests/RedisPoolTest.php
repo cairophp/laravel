@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Tests;
 
-use PHPUnit\Framework\Attributes\DataProvider;
-
 /**
  * Redis clients from pools of the thread (Cairo\Laravel\Redis). Needs a
  * Redis server (CAIRO_LARAVEL_TEST_REDIS_HOST, with _PORT and _DB beside it;
@@ -13,16 +11,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class RedisPoolTest extends ServerCase
 {
-    /** @return array<string, array{0: string}> */
-    public static function serves(): array
+    public function testACommandTakesAClientAndGivesItBack(): void
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel']];
-    }
-
-    #[DataProvider('serves')]
-    public function testACommandTakesAClientAndGivesItBack(string $serve): void
-    {
-        $this->serve($serve, 2);
+        $this->serve(2);
         $start = microtime(true);
         $answers = $this->all(array_map(static fn (int $i): string => "/cairo-test/redis/ids/{$i}/300", range(1, 8)));
         $took = microtime(true) - $start;
@@ -35,10 +26,9 @@ final class RedisPoolTest extends ServerCase
         $this->assertAllBack(2);
     }
 
-    #[DataProvider('serves')]
-    public function testATransactionKeepsItsClient(string $serve): void
+    public function testATransactionKeepsItsClient(): void
     {
-        $this->serve($serve, 4);
+        $this->serve(4);
         // Transactions that pause between MULTI and EXEC, among requests that send plain commands.
         $paths = [];
         foreach (range(1, 4) as $i) {
@@ -57,10 +47,9 @@ final class RedisPoolTest extends ServerCase
         $this->assertAllBack(4);
     }
 
-    #[DataProvider('serves')]
-    public function testACallbackKeepsItsClientAndTheCacheWorks(string $serve): void
+    public function testACallbackKeepsItsClientAndTheCacheWorks(): void
     {
-        $this->serve($serve, 4);
+        $this->serve(4);
         foreach ($this->all(array_map(static fn (int $i): string => "/cairo-test/redis/callback/{$i}", range(1, 8))) as $n => $answer) {
             self::assertSame(['transaction' => $n + 11, 'pipeline' => $n + 12], $answer);
         }
@@ -70,10 +59,9 @@ final class RedisPoolTest extends ServerCase
         $this->assertAllBack(4);
     }
 
-    #[DataProvider('serves')]
-    public function testATransactionLeftOpenEndsWithItsRequest(string $serve): void
+    public function testATransactionLeftOpenEndsWithItsRequest(): void
     {
-        $this->serve($serve, 1, '--in-flight=1');
+        $this->serve(1, '--in-flight=1');
         self::assertSame(['queued' => 'QUEUED'], $this->json('/cairo-test/redis/left-open/1'));
         // The next request has the only client the pool may open: a new one.
         self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/open:1'));
@@ -81,12 +69,12 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['value' => '7'], $this->json('/cairo-test/redis/get/value:7'));
     }
 
-    private function serve(string $serve, int $max, string $concurrency = '--in-flight=8'): void
+    private function serve(int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_REDIS_HOST (a Redis server whose database 15 may be flushed)');
         }
-        $this->start($concurrency, "--serve={$serve}", '--pool=request', "--pool-max={$max}");
+        $this->start($concurrency, '--pool=request', "--pool-max={$max}");
         if ($this->get('/cairo-test/redis/reset')[0] === 404) {
             self::markTestSkipped('the test app has no predis/predis');
         }

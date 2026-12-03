@@ -27,13 +27,23 @@ use Throwable;
  */
 final class Warm
 {
+    /** The services nearly every request asks the container for (the list Laravel Octane warms). */
+    private const SERVICES = [
+        'auth', 'cache', 'cache.store', 'config', 'cookie', 'db', 'db.factory', 'db.transactions', 'encrypter', 'files',
+        'hash', 'log', 'router', 'routes', 'session', 'session.store', 'translator', 'url', 'view',
+    ];
+
     /**
-     * What needs no request: the Eloquent models of app/Models are booted,
-     * with the inflector that names their tables, and the object of the
-     * default database connection is made (it connects at its first query).
+     * What needs no request: the services nearly every request asks for are
+     * made, the Eloquent models of app/Models are booted, with the inflector
+     * that names their tables, and the object of the default database
+     * connection is made (it connects at its first query).
      */
     public static function app(Application $app): void
     {
+        foreach (self::SERVICES as $service) {
+            $app->bound($service) && $app->make($service);
+        }
         Pluralizer::inflector();
         foreach (self::models($app) as $class) {
             try {
