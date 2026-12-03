@@ -27,6 +27,7 @@ final class Settings
         'pool' => 'CAIRO_LARAVEL_POOL',
         'pool_max' => 'CAIRO_LARAVEL_POOL_MAX',
         'leaks' => 'CAIRO_LARAVEL_LEAKS',
+        'warm' => 'CAIRO_LARAVEL_WARM',
     ];
 
     /**
@@ -34,6 +35,7 @@ final class Settings
      * @param int $maxRequests for each request in flight, before the thread is replaced; 0: never
      * @param string $serve octane (Octane's worker in a world that is used again), kernel (a new world for each request) or router
      * @param string $pool request, statement or off
+     * @param list<string> $warm paths that each thread requests once before it serves
      */
     public function __construct(
         public readonly string $host,
@@ -45,6 +47,7 @@ final class Settings
         public readonly string $pool,
         public readonly int $poolMax,
         public readonly bool $leaks,
+        public readonly array $warm = [],
     ) {
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException("cairo.port is {$port}: it takes a port from 1 to 65535.");
@@ -54,6 +57,11 @@ final class Settings
         }
         if (!in_array($pool, self::POOLS, true)) {
             throw new InvalidArgumentException("cairo.pool is \"{$pool}\": it takes request, statement or off.");
+        }
+        foreach ($warm as $path) {
+            if (!is_string($path) || !str_starts_with($path, '/')) {
+                throw new InvalidArgumentException('cairo.warm takes paths of the app, each with a leading "/".');
+            }
         }
     }
 
@@ -69,6 +77,7 @@ final class Settings
             }
         }
         $threads = $config['threads'] ?? 'auto';
+        $warm = $config['warm'] ?? [];
         $inFlight = max(1, (int) ($config['in_flight'] ?? 8));
         return new self(
             host: (string) ($config['host'] ?? '127.0.0.1'),
@@ -76,10 +85,11 @@ final class Settings
             threads: $threads === 'auto' ? 0 : max(0, (int) $threads),
             inFlight: $inFlight,
             maxRequests: max(0, (int) ($config['max_requests'] ?? 500)),
-            serve: (string) ($config['serve'] ?? 'octane'),
+            serve: (string) ($config['serve'] ?? 'kernel'),
             pool: (string) ($config['pool'] ?? 'request'),
             poolMax: max(1, (int) (($config['pool_max'] ?? null) ?: $inFlight)),
             leaks: filter_var($config['leaks'] ?? false, FILTER_VALIDATE_BOOL),
+            warm: array_values(is_string($warm) ? array_filter(explode(',', $warm), 'strlen') : (array) $warm),
         );
     }
 

@@ -27,6 +27,7 @@ final class ServeCommand extends Command implements SignalableCommandInterface
                     {--pool= : Connections from pools of the thread: request, statement or off}
                     {--pool-max= : The connections a thread opens to one server}
                     {--serve= : How a request reaches Laravel: octane, kernel or router}
+                    {--warm=* : A path that each thread requests once before it serves (repeat it for more)}
                     {--leaks : Log what the requests share and one of them changed}
                     {--watch : Reload the app when its files change}
                     {--binary= : The path to the cairo binary}';
@@ -90,6 +91,8 @@ final class ServeCommand extends Command implements SignalableCommandInterface
                 $env[$variable] = '1';
             } elseif (is_string($value) && $value !== '') {
                 $env[$variable] = $value;
+            } elseif (is_array($value) && $value !== []) {
+                $env[$variable] = implode(',', $value);
             }
         }
         return $env;

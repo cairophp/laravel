@@ -93,6 +93,11 @@ final class Runtime
         // starts with the app as boot left it. router: as kernel, straight to the
         // router, to measure what the kernel costs.
         $octane = $settings->serve === 'octane';
+        // Before the app's objects are kept: what is done here every world starts with.
+        Warm::app($this->laravel());
+        foreach (Warm::paths($this->laravel(), $settings->warm) as $line) {
+            error_log("warm: $line");
+        }
         $shared = new SharedApp($this->worker, reuse: $octane, watch: $settings->leaks);
         if (getenv('CAIRO_LARAVEL_VERBOSE')) {
             error_log("one app for the thread ({$settings->serve}): {$shared->objects} objects found, {$shared->slots} values in a world");
