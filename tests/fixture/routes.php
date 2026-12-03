@@ -149,3 +149,5 @@ Route::get('/cairo-test/concurrency-timeout', function () {
 });
 
 require __DIR__ . '/isolation-routes.php';
+
+require __DIR__ . '/deadline-routes.php';

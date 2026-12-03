@@ -65,6 +65,15 @@ Route::get('/cairo-test/pool/left-open/{i}', function (int $i) use ($db) {
     return ['level' => $db()->transactionLevel()];
 });
 
+// A request that is stopped at its deadline with its transaction open.
+Route::get('/cairo-test/pool/stopped/{i}', function (int $i) use ($db) {
+    $db()->beginTransaction();
+    $db()->table('cairo_pool_test')->insert(['id' => $i, 'who' => $i]);
+    usleep(5_000_000);
+    $db()->commit();
+    return ['committed' => true];
+});
+
 Route::get('/cairo-test/pool/insert/{i}', function (int $i) use ($db) {
     $before = $db()->transactionLevel();
     $db()->transaction(fn () => $db()->table('cairo_pool_test')->insert(['id' => $i, 'who' => $i]));

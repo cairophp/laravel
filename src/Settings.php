@@ -22,6 +22,7 @@ final class Settings
         'threads' => 'CAIRO_LARAVEL_THREADS',
         'in_flight' => 'CAIRO_LARAVEL_IN_FLIGHT',
         'max_requests' => 'CAIRO_LARAVEL_MAX_REQUESTS',
+        'timeout' => 'CAIRO_LARAVEL_TIMEOUT',
         'pool' => 'CAIRO_LARAVEL_POOL',
         'pool_max' => 'CAIRO_LARAVEL_POOL_MAX',
         'leaks' => 'CAIRO_LARAVEL_LEAKS',
@@ -33,6 +34,7 @@ final class Settings
      * @param int $maxRequests for each request in flight, before the thread is replaced; 0: never
      * @param string $pool request, statement or off
      * @param list<string> $warm paths that each thread requests once before it serves
+     * @param float $timeout the seconds a request may take
      */
     public function __construct(
         public readonly string $host,
@@ -44,12 +46,16 @@ final class Settings
         public readonly int $poolMax,
         public readonly bool $leaks,
         public readonly array $warm = [],
+        public readonly float $timeout = 30.0,
     ) {
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException("cairo.port is {$port}: it takes a port from 1 to 65535.");
         }
         if (!in_array($pool, self::POOLS, true)) {
             throw new InvalidArgumentException("cairo.pool is \"{$pool}\": it takes request, statement or off.");
+        }
+        if (!is_finite($timeout) || $timeout <= 0) {
+            throw new InvalidArgumentException("cairo.timeout is {$timeout}: it takes the seconds a request may take, more than 0.");
         }
         foreach ($warm as $path) {
             if (!is_string($path) || !str_starts_with($path, '/')) {
@@ -82,6 +88,7 @@ final class Settings
             poolMax: max(1, (int) (($config['pool_max'] ?? null) ?: $inFlight)),
             leaks: filter_var($config['leaks'] ?? false, FILTER_VALIDATE_BOOL),
             warm: array_values(is_string($warm) ? array_filter(explode(',', $warm), 'strlen') : (array) $warm),
+            timeout: (float) ($config['timeout'] ?? 30),
         );
     }
 

@@ -26,6 +26,15 @@ return [
     'max_requests' => 500,
 
     /*
+     | The seconds a request may take. Past them its client gets a 504 and its code
+     | is stopped: what it waits for throws Cairo\Context\DeadlineExceeded, and code
+     | that goes on all the same is unwound 50 ms later, as PHP ends a script at
+     | max_execution_time. The other requests of the thread are not touched. A
+     | client that leaves does not stop its request: it runs to its end, or to here.
+     */
+    'timeout' => 30,
+
+    /*
      | Database connections and Redis clients (Predis) come from pools of the thread,
      | so no request owns one while it does not use it:
      |   "request"    a request keeps its database connection until it ends,

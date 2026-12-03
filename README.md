@@ -68,6 +68,7 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `threads` | `--threads` | `auto` | PHP threads, each with one booted app (`auto`: one for each CPU) |
 | `in_flight` | `--in-flight` | 8 | Requests a thread runs at once, each in a world on the thread's app |
 | `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
+| `timeout` | `--timeout` | 30 | The seconds a request may take, see [Deadlines](#deadlines) |
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
 | `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server |
 | `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
@@ -210,6 +211,29 @@ Laravel Octane's own API (`Octane::concurrently()`, `Octane::tick()`, its tables
 not part of this package: an app that uses it runs on
 [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane driver.
 
+## Deadlines
+
+A request may take `timeout` seconds (30, as Laravel Octane's `max_execution_time`), counted
+from when the server has read its head: reading a slow upload and waiting for a free place on a
+thread are part of them. Past them:
+
+- The client gets a `504`, whatever the request's code does then.
+- What the request waits for (a query, an HTTP call, a `sleep()`) throws
+  `Cairo\Context\DeadlineExceeded`, which Laravel reports as any exception. Code that never
+  waits gets the same exception at its next loop or call.
+- Code that catches it and goes on is unwound 50 ms later the way `exit()` does it, as PHP ends
+  a script at `max_execution_time`: no `catch` and no `finally` runs, destructors do.
+- Only that request is stopped. The requests beside it on the thread go on, and the thread is
+  not replaced: the request's world is dropped with it, so the next request finds nothing of
+  what it did to the app. Its database transaction is rolled back and its place in the
+  connection pool is free.
+
+A client that leaves does not stop its request, as under PHP-FPM and Octane: the request runs to
+its end, or to its timeout, so a request that writes in several steps is not cut between two of
+them. (Cairo's own rule, which a handler of a Cairo app gets, ends every wait of a request once
+its client has left. The runtime runs Laravel under a context of `withoutCancel()` for the time
+the request has.)
+
 ## What stays shared
 
 Each request has its own values for declared properties and static properties. What it does not
@@ -253,6 +277,9 @@ instance, database transaction and what a closure captured, and that the leak wa
 they do share. `tests/IsolationTest.php` checks that a
 request finds nothing in the app of what an earlier one set in 28 places, that the models are
 booted before the first request, and that every request starts with what a warm request left.
+`tests/DeadlineTest.php` checks that a request past its timeout is answered 504 and stopped,
+waiting or not, that the request beside it and the one after it are untouched, that its
+transaction is rolled back, and that a request whose client left runs to its end.
 `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
 thread boots the app again) and stops. `tests/ConcurrencyTest.php` checks that the tasks of
 `Concurrency::run()` overlap and each have their own state.
