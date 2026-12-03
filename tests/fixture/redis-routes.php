@@ -1,0 +1,81 @@
+<?php
+
+// Routes of tests/RedisPoolTest.php: a Redis connection named "pooled" on
+// Predis to the server of CAIRO_LARAVEL_TEST_REDIS_HOST, and a cache store on it.
+
+use Cairo\Laravel\Pools;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Facades\Route;
+
+if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST') || !class_exists(Predis\Client::class)) {
+    return;
+}
+
+config([
+    'database.redis.client' => 'predis',
+    'database.redis.pooled' => [
+        'host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'),
+        'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379',
+        'database' => getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15',
+    ],
+    'cache.stores.pooled' => ['driver' => 'redis', 'connection' => 'pooled', 'lock_connection' => 'pooled'],
+]);
+
+$redis = static fn () => Redis::connection('pooled');
+// The server's own name for the client a command came from.
+$on = static fn (): int => (int) $redis()->executeRaw(['CLIENT', 'ID']);
+
+Route::get('/cairo-test/redis/reset', fn () => ['ok' => (string) $redis()->flushdb() === 'OK']);
+
+// Two commands with a pause between them: from which clients did they come?
+Route::get('/cairo-test/redis/ids/{i}/{ms}', function (int $i, int $ms) use ($redis, $on) {
+    $redis()->set("cairo:value:{$i}", $i);
+    $first = $on();
+    usleep($ms * 1000);
+    return ['first' => $first, 'second' => $on(), 'value' => (int) $redis()->get("cairo:value:{$i}")];
+});
+
+// MULTI to EXEC as separate commands, with a pause in the middle.
+Route::get('/cairo-test/redis/multi/{i}', function (int $i) use ($redis) {
+    $redis()->multi();
+    $redis()->set("cairo:multi:{$i}", $i);
+    usleep(100_000);
+    $redis()->incr("cairo:multi:{$i}");
+    $done = $redis()->exec();
+    return ['set' => (string) $done[0], 'incr' => $done[1], 'value' => (int) $redis()->get("cairo:multi:{$i}")];
+});
+
+// A transaction and a pipeline with a callback: the client is kept for the callback.
+Route::get('/cairo-test/redis/callback/{i}', function (int $i) use ($redis) {
+    $transaction = $redis()->transaction(function ($tx) use ($i): void {
+        $tx->set("cairo:tx:{$i}", $i);
+        $tx->incrby("cairo:tx:{$i}", 10);
+    });
+    $pipeline = $redis()->pipeline(function ($pipe) use ($i): void {
+        $pipe->incr("cairo:tx:{$i}");
+        $pipe->get("cairo:tx:{$i}");
+    });
+    return ['transaction' => $transaction[1], 'pipeline' => (int) $pipeline[1]];
+});
+
+// A request that ends between MULTI and EXEC.
+Route::get('/cairo-test/redis/left-open/{i}', function (int $i) use ($redis) {
+    $redis()->multi();
+    return ['queued' => (string) $redis()->set("cairo:open:{$i}", $i)];
+});
+
+Route::get('/cairo-test/redis/get/{key}', fn (string $key) => ['value' => $redis()->get("cairo:{$key}")]);
+
+Route::get('/cairo-test/redis/cache/{i}', function (int $i) {
+    $cache = Cache::store('pooled');
+    $cache->put("value:{$i}", $i, 60);
+    $lock = $cache->lock("lock:{$i}", 5);
+    $locked = $lock->get();
+    usleep(50_000);
+    $again = $cache->lock("lock:{$i}", 5)->get();
+    $lock->release();
+    return ['value' => (int) $cache->get("value:{$i}"), 'locked' => $locked, 'again' => $again, 'added' => $cache->increment("count:{$i}", 3)];
+});
+
+Route::get('/cairo-test/redis/stats', fn () => array_values(Pools::stats()));

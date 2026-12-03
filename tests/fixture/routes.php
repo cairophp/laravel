@@ -73,3 +73,6 @@ Route::get('/cairo-test/captured/{value}', function (int $value) use ($box) {
     usleep(300_000);
     return ['captured' => $box->value, 'app' => app('cairo-test.box')->value];
 });
+
+require __DIR__ . '/pool-routes.php';
+require __DIR__ . '/redis-routes.php';

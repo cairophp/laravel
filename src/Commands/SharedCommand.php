@@ -22,6 +22,8 @@ final class SharedCommand extends Command implements SignalableCommandInterface
                     {--concurrency=8 : The requests each thread runs at once}
                     {--max-requests=500 : The number of requests for each of them before the thread is replaced}
                     {--serve=octane : octane, kernel or router (worlds), copies or copy (no worlds: a copy of the app that is used again, or a new one for each request)}
+                    {--pool= : Database connections and Redis clients from pools of the thread: request (a request keeps its database connection) or statement (it goes back after each statement, as in Go)}
+                    {--pool-max= : The connections a thread opens to one server (the concurrency)}
                     {--binary= : The path to the cairo binary}';
 
     /** @var string */
@@ -37,6 +39,10 @@ final class SharedCommand extends Command implements SignalableCommandInterface
             $this->components->error('The cairo binary was not found: put it on PATH or in the project root, or pass --binary.');
             return 1;
         }
+        if (!in_array((string) $this->option('pool'), ['', 'request', 'statement'], true)) {
+            $this->components->error('--pool takes request or statement.');
+            return 1;
+        }
         $this->server = new Process([$binary, 'serve', dirname(__DIR__, 2) . '/bin/shared-worker.php'], base_path(), [
             'APP_ENV' => app()->environment(),
             'APP_BASE_PATH' => base_path(),
@@ -47,6 +53,8 @@ final class SharedCommand extends Command implements SignalableCommandInterface
             'CAIRO_LARAVEL_CONCURRENCY' => $this->option('concurrency'),
             'CAIRO_LARAVEL_MAX_REQUESTS' => $this->option('max-requests'),
             'CAIRO_LARAVEL_SERVE' => $this->option('serve'),
+            'CAIRO_LARAVEL_POOL' => (string) $this->option('pool'),
+            'CAIRO_LARAVEL_POOL_MAX' => (string) $this->option('pool-max'),
             'CAIRO_LARAVEL_VERBOSE' => $this->output->isVerbose() ? '1' : '',
             'CAIRO_LARAVEL_PUBLIC_PATH' => public_path(),
         ], null, null);

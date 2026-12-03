@@ -10,10 +10,10 @@ declare(strict_types=1);
 use Cairo\App;
 use Cairo\Http\Request;
 use Cairo\Http\Response;
+use Cairo\Laravel\CairoServiceProvider;
 use Cairo\Laravel\Client;
 use Cairo\Laravel\Copies;
 use Cairo\Laravel\LateClasses;
-use Cairo\Laravel\PooledConnections;
 use Cairo\Laravel\Resolver;
 use Cairo\Laravel\SharedApp;
 use Laravel\Octane\ApplicationFactory;
@@ -47,11 +47,16 @@ $octane = $serve === 'octane' || $copied;
 if (!$copied && !method_exists(\Cairo\World::class, 'keep')) {
     throw new RuntimeException('the shared app needs a Cairo built with Cairo\\World::keep(), which no release has yet');
 }
+// A request that gets the app as boot left it has no connection of its own to keep: it takes one from a pool.
+if (!getenv('CAIRO_LARAVEL_POOL') && $serve !== 'octane' && $serve !== 'copies') {
+    putenv('CAIRO_LARAVEL_POOL=request');
+}
 $client = new Client();
 $worker = new Worker(new ApplicationFactory($basePath), $client);
 $worker->boot();
-if ($serve !== 'octane' && $serve !== 'copies') {
-    PooledConnections::install($worker->application(), $concurrency);
+// An app that Composer did not tell of this package gets its provider here.
+if ($worker->application()->getProvider(CairoServiceProvider::class) === null) {
+    $worker->application()->register(CairoServiceProvider::class);
 }
 // The classes with statics that loaded late under an earlier thread are loaded now.
 $learn = $copied ? (string) getenv('CAIRO_LARAVEL_LEARN') : '';

@@ -1,0 +1,118 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cairo\Laravel\Tests;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+
+/**
+ * Redis clients from pools of the thread (Cairo\Laravel\Redis). Needs a
+ * Redis server (CAIRO_LARAVEL_TEST_REDIS_HOST, with _PORT and _DB beside it;
+ * the database is flushed) and predis/predis in the test app.
+ */
+final class RedisPoolTest extends ServerCase
+{
+    /** @return array<string, array{0: string}> */
+    public static function serves(): array
+    {
+        return ['octane' => ['octane'], 'copies' => ['copies'], 'kernel' => ['kernel']];
+    }
+
+    #[DataProvider('serves')]
+    public function testACommandTakesAClientAndGivesItBack(string $serve): void
+    {
+        $this->serve($serve, 2);
+        $start = microtime(true);
+        $answers = $this->all(array_map(static fn (int $i): string => "/cairo-test/redis/ids/{$i}/300", range(1, 8)));
+        $took = microtime(true) - $start;
+        foreach ($answers as $n => $answer) {
+            self::assertSame($n + 1, $answer['value']);
+        }
+        self::assertLessThanOrEqual(2, count(array_unique([...array_column($answers, 'first'), ...array_column($answers, 'second')])));
+        // The pause of a request holds no client: 8 of them overlap on 2 clients.
+        self::assertLessThan(0.9, $took, sprintf('took %.2fs: requests waited for a client during their pause', $took));
+        $this->assertAllBack(2);
+    }
+
+    #[DataProvider('serves')]
+    public function testATransactionKeepsItsClient(string $serve): void
+    {
+        $this->serve($serve, 4);
+        // Transactions that pause between MULTI and EXEC, among requests that send plain commands.
+        $paths = [];
+        foreach (range(1, 4) as $i) {
+            $paths[] = "/cairo-test/redis/multi/{$i}";
+            $paths[] = "/cairo-test/redis/ids/{$i}/20";
+        }
+        foreach ($this->all($paths) as $n => $answer) {
+            $i = intdiv($n, 2) + 1;
+            if ($n % 2 === 0) {
+                self::assertSame(['set' => 'OK', 'incr' => $i + 1, 'value' => $i + 1], $answer);
+            } else {
+                self::assertSame($i, $answer['value'], 'a command went into the transaction of another request');
+                self::assertGreaterThan(0, $answer['first']);
+            }
+        }
+        $this->assertAllBack(4);
+    }
+
+    #[DataProvider('serves')]
+    public function testACallbackKeepsItsClientAndTheCacheWorks(string $serve): void
+    {
+        $this->serve($serve, 4);
+        foreach ($this->all(array_map(static fn (int $i): string => "/cairo-test/redis/callback/{$i}", range(1, 8))) as $n => $answer) {
+            self::assertSame(['transaction' => $n + 11, 'pipeline' => $n + 12], $answer);
+        }
+        foreach ($this->all(array_map(static fn (int $i): string => "/cairo-test/redis/cache/{$i}", range(1, 8))) as $n => $answer) {
+            self::assertSame(['value' => $n + 1, 'locked' => true, 'again' => false, 'added' => 3], $answer);
+        }
+        $this->assertAllBack(4);
+    }
+
+    #[DataProvider('serves')]
+    public function testATransactionLeftOpenEndsWithItsRequest(string $serve): void
+    {
+        $this->serve($serve, 1, '--concurrency=1');
+        self::assertSame(['queued' => 'QUEUED'], $this->json('/cairo-test/redis/left-open/1'));
+        // The next request has the only client the pool may open: a new one.
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/open:1'));
+        self::assertSame(['first', 'second', 'value'], array_keys($this->json('/cairo-test/redis/ids/7/0')));
+        self::assertSame(['value' => '7'], $this->json('/cairo-test/redis/get/value:7'));
+    }
+
+    private function serve(string $serve, int $max, string $concurrency = '--concurrency=8'): void
+    {
+        if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
+            self::markTestSkipped('set CAIRO_LARAVEL_TEST_REDIS_HOST (a Redis server whose database 15 may be flushed)');
+        }
+        $this->start($concurrency, "--serve={$serve}", '--pool=request', "--pool-max={$max}");
+        if ($this->get('/cairo-test/redis/reset')[0] === 404) {
+            self::markTestSkipped('the test app has no predis/predis');
+        }
+    }
+
+    /**
+     * @param list<string> $paths
+     * @return list<array<string, mixed>>
+     */
+    private function all(array $paths): array
+    {
+        return array_map(
+            static fn (string $answer): array => json_decode($answer, true, 512, JSON_THROW_ON_ERROR),
+            $this->atOnce($paths)
+        );
+    }
+
+    /** No request holds a client any more, and the pool never opened more than $max. */
+    private function assertAllBack(int $max): void
+    {
+        $pools = $this->json('/cairo-test/redis/stats');
+        self::assertNotEmpty($pools, 'the client came from no pool');
+        foreach ($pools as $pool) {
+            self::assertLessThanOrEqual($max, $pool['open']);
+            self::assertSame($pool['open'], $pool['idle']);
+            self::assertSame(0, $pool['waiting']);
+        }
+    }
+}

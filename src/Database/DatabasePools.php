@@ -1,0 +1,94 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cairo\Laravel\Database;
+
+use Cairo\Laravel\Pools;
+use Cairo\Pool;
+use Closure;
+use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
+
+/**
+ * Database connections through pools, as Go's database/sql has them: the
+ * requests of a thread share a pool for each database, and a request's
+ * Laravel connection takes its PDO from there instead of opening its own.
+ *
+ * Hooked through Connection::resolverFor(), Laravel's own way to name the
+ * class of a driver's connections. A connection in config/database.php
+ * takes a 'pool' entry: false to keep it out, or an array of
+ * max (connections a thread opens), wait (seconds a request waits for a
+ * free one before it fails; none: until its deadline), lifetime and
+ * idle_time (seconds before a connection is retired), and hold
+ * ('request': a request keeps its connection until it ends; 'statement':
+ * it goes back after each statement outside a transaction).
+ */
+final class DatabasePools
+{
+    private const CONNECTIONS = [
+        'mysql' => PooledMySqlConnection::class,
+        'mariadb' => PooledMariaDbConnection::class,
+        'pgsql' => PooledPostgresConnection::class,
+        'sqlsrv' => PooledSqlServerConnection::class,
+    ];
+
+    /**
+     * Has the connections that the app makes from now on take from pools.
+     *
+     * @param array{max?: int, wait?: ?float, lifetime?: float, idle_time?: float, hold?: string} $defaults
+     *        for the connections whose config says nothing else
+     */
+    public static function install(array $defaults = []): void
+    {
+        self::defaults($defaults);
+        foreach (self::CONNECTIONS as $driver => $class) {
+            Connection::resolverFor($driver, static function ($pdo, $database, $prefix, $config) use ($class) {
+                $connection = new $class($pdo, $database, $prefix, $config);
+                if (!$pdo instanceof Closure || ($config['pool'] ?? []) === false) {
+                    return $connection;   // a PDO that is there already, or the app said no
+                }
+                $pool = self::of($config, $pdo);
+                return $pool === null ? $connection : $connection->takeFrom($pool, self::perStatement($config));
+            });
+        }
+    }
+
+    /**
+     * The pool of the connections that $config describes, made on first use.
+     *
+     * @internal
+     * @param array<string, mixed> $config of a connection, from config/database.php
+     * @param Closure(): \PDO $connect opens one
+     */
+    public static function of(array $config, Closure $connect): ?Pool
+    {
+        $settings = ((array) ($config['pool'] ?? [])) + self::defaults();
+        // By what is connected to, not by name: an app may point a name at another database (a tenant's).
+        unset($config['pool'], $config['name'], $settings['hold']);
+        return Pools::of($config, $settings, $connect);
+    }
+
+    /** @param array<string, mixed> $config */
+    private static function perStatement(array $config): bool
+    {
+        $hold = ((array) ($config['pool'] ?? []))['hold'] ?? self::defaults()['hold'] ?? 'request';
+        // Where Laravel asks the connection for the id of a row after the statement that
+        // inserted it has returned, that must be the same connection: the request keeps it.
+        return $hold === 'statement' && match ($config['driver'] ?? '') {
+            'mysql', 'mariadb' => method_exists(MySqlConnection::class, 'getLastInsertId'),
+            'pgsql' => true,
+            default => false,
+        };
+    }
+
+    /**
+     * @param array<string, mixed>|null $set
+     * @return array<string, mixed>
+     */
+    private static function defaults(?array $set = null): array
+    {
+        static $defaults = [];
+        return $set === null ? $defaults : $defaults = $set;
+    }
+}

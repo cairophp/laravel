@@ -5,19 +5,10 @@ declare(strict_types=1);
 namespace Cairo\Laravel\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use Symfony\Component\Process\Process;
 
-/**
- * Starts `php artisan cairo:shared` on a real Laravel app
- * (CAIRO_LARAVEL_TEST_APP, made by tests/fixture/setup.sh) with the cairo
- * binary of CAIRO_BINARY, and talks to it over HTTP.
- */
-final class ServerTest extends TestCase
+/** One booted app for the requests a thread runs at once: each keeps its own state. */
+final class ServerTest extends ServerCase
 {
-    private static ?Process $server = null;
-    private static string $base = '';
-
     public function testServesTheApp(): void
     {
         $this->start();
@@ -98,76 +89,5 @@ final class ServerTest extends TestCase
         );
         self::assertCount(1, array_unique(array_column($answers, 'thread')), 'more than one thread answered');
         self::assertCount(1, array_unique(array_column($answers, 'app')), 'the requests did not share one app');
-    }
-
-    protected function tearDown(): void
-    {
-        self::$server?->stop(10);
-        self::$server = null;
-    }
-
-    private function start(string ...$options): void
-    {
-        $app = getenv('CAIRO_LARAVEL_TEST_APP');
-        $binary = getenv('CAIRO_BINARY');
-        if (!$app || !$binary) {
-            self::markTestSkipped('set CAIRO_LARAVEL_TEST_APP (see tests/fixture/setup.sh) and CAIRO_BINARY');
-        }
-        $port = self::freePort();
-        self::$base = "http://127.0.0.1:{$port}";
-        self::$server = new Process([PHP_BINARY, 'artisan', 'cairo:shared', "--port={$port}", '--workers=1', "--binary={$binary}", ...$options], $app);
-        self::$server->start();
-        $deadline = microtime(true) + 30;
-        while (@file_get_contents(self::$base . '/cairo-test/hello') !== 'hello') {
-            if (microtime(true) > $deadline || !self::$server->isRunning()) {
-                self::fail("the server did not start:\n" . self::$server->getOutput() . self::$server->getErrorOutput());
-            }
-            usleep(100_000);
-        }
-    }
-
-    /** @return array{0: int, 1: string} status and body */
-    private function get(string $path): array
-    {
-        $h = curl_init(self::$base . $path);
-        curl_setopt($h, CURLOPT_RETURNTRANSFER, true);
-        $body = (string) curl_exec($h);
-        return [(int) curl_getinfo($h, CURLINFO_RESPONSE_CODE), $body];
-    }
-
-    /** @return array<string, mixed> */
-    private function json(string $path): array
-    {
-        [$status, $body] = $this->get($path);
-        self::assertSame(200, $status, $body);
-        return json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-    }
-
-    /**
-     * @param list<string> $paths
-     * @return list<string> the bodies, in the order of $paths
-     */
-    private function atOnce(array $paths): array
-    {
-        $multi = curl_multi_init();
-        $handles = [];
-        foreach ($paths as $path) {
-            $handles[] = $h = curl_init(self::$base . $path);
-            curl_setopt($h, CURLOPT_RETURNTRANSFER, true);
-            curl_multi_add_handle($multi, $h);
-        }
-        do {
-            curl_multi_exec($multi, $running);
-            curl_multi_select($multi, 0.1);
-        } while ($running > 0);
-        return array_map(static fn ($h): string => (string) curl_multi_getcontent($h), $handles);
-    }
-
-    private static function freePort(): int
-    {
-        $s = stream_socket_server('tcp://127.0.0.1:0');
-        $port = (int) substr(strrchr((string) stream_socket_get_name($s, false), ':'), 1);
-        fclose($s);
-        return $port;
     }
 }

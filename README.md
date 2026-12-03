@@ -44,6 +44,8 @@ php artisan cairo:shared --workers=4 --concurrency=64 -v
 | `--concurrency` | Requests a thread serves at once in its app (8) |
 | `--max-requests` | Requests for each of them before the thread is replaced (500) |
 | `--serve` | How a request is served, see below (`octane`, `kernel`, `router`, `copies`, `copy`) |
+| `--pool` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request` or `statement` |
+| `--pool-max` | The connections a thread opens to one server (the concurrency) |
 | `--binary` | The path to the cairo binary |
 
 With `-v` each thread logs how many objects it found, how many values a request has of its own,
@@ -54,7 +56,7 @@ and what stays one for all requests.
 | `--serve` | A request runs | Its state afterwards |
 |-----------|----------------|----------------------|
 | `octane` | Octane's worker, unchanged | Kept for the next request of the same view, and reset by Octane's listeners, as in an Octane worker. A view has its own database connections |
-| `kernel` | Laravel's HTTP kernel, without Octane | Dropped. Every request starts with the app as boot left it, as under PHP-FPM, so nothing has to be reset. Database connections come from a pool of the thread |
+| `kernel` | Laravel's HTTP kernel, without Octane | Dropped. Every request starts with the app as boot left it, as under PHP-FPM, so nothing has to be reset. Database connections come from a pool of the thread (`--pool=request` unless told otherwise) |
 | `router` | The router, without the kernel | As `kernel`. The global middleware and the terminating callbacks do not run: this one is here to measure what the kernel costs, not to serve an app |
 
 ## Without worlds
@@ -88,6 +90,58 @@ that worlds keep apart:
 of the booted app that changed although no request runs on it, and a static of a late class that
 holds something. It reads every object of the app each time, so it is for a test run.
 
+## Connection pools
+
+With `--pool`, no app and no request owns a connection. A thread has a **pool** for each
+database and each Redis server its apps connect to, as a Go program has its `sql.DB`, and a
+request takes a connection from there when it runs a statement. The Laravel objects stay what
+they are (`DB::connection()` is the app's own `Connection`, with its grammar, its events and its
+count of open transactions; `Redis::connection()` is Laravel's Predis connection), so an app
+changes nothing: only where the PDO and the Predis client under them come from.
+
+| `--pool` | A request's database connection |
+|----------|---------------------------------|
+| `request` | Taken at its first statement and kept until the request ends. Everything a session of the database keeps works: `SET`, temporary tables, locks |
+| `statement` | Taken for each statement and given back after it, as in Go. A transaction and a cursor keep it until they end. The requests of a thread then need as many connections as they have statements under way at once, not one each. What a session keeps between two statements is lost, so an app that counts on it stays on `request` |
+
+A Redis command takes a client and gives it back, under either setting. What goes on over
+several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCARD` or
+`UNWATCH`, and for the rest of the request after `client()`.
+
+When every connection of a pool is out, a request waits for one, and only its fiber waits. A
+transaction that a request left open is rolled back when its connection goes back, and the next
+request on the same app starts with a transaction count of zero. A request that ends between
+`MULTI` and `EXEC` has its client closed.
+
+A connection in `config/database.php`, of a database or of Redis, takes a `pool` entry:
+
+```php
+'mysql' => [
+    'driver' => 'mysql',
+    // ...
+    'pool' => [
+        'max' => 16,          // connections a thread opens (--pool-max, or the concurrency)
+        'wait' => 2.0,        // seconds a request waits for a free one before it fails (none: until its deadline)
+        'lifetime' => 1800,   // seconds before a connection is retired (0: never)
+        'idle_time' => 300,   // seconds unused before it is retired (0: never)
+        'hold' => 'request',  // or 'statement'; databases only
+    ],
+],
+'sqlite' => ['driver' => 'sqlite', /* ... */ 'pool' => false],   // this one stays Laravel's own
+```
+
+How it is hooked: `Connection::resolverFor()`, Laravel's own way to name the class of a
+driver's connections, for `mysql`, `mariadb`, `pgsql` and `sqlsrv` (`src/Database`), and
+`RedisManager::extend()` for `predis` (`src/Redis`). The pooled classes extend Laravel's, because
+Laravel asks a connection for its class in the cache, the queue and the rate limiter.
+
+What is not pooled, and stays as Laravel has it: SQLite, a connection that was given a PDO by
+hand, the phpredis client (not built yet), and Redis clusters. `hold: statement` is taken for
+MySQL and MariaDB (on a Laravel that reads the id of an inserted row inside the statement) and
+PostgreSQL; elsewhere a request keeps its connection. The tasks of one request
+(`Octane::concurrently()`) each get a connection of their own, but share the `Connection`
+object and so its count of open transactions: a transaction belongs in one task.
+
 ## What stays shared
 
 Each request has its own values for declared properties and static properties. What it does not
@@ -115,6 +169,14 @@ CAIRO_LARAVEL_TEST_APP=/tmp/app CAIRO_BINARY=/path/to/cairo vendor/bin/phpunit
 ```
 
 Without the two variables the tests skip.
+
+`tests/PoolTest.php` and `tests/RedisPoolTest.php` check the connection pools against a real
+MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
+`predis/predis`): requests at once each have their own connection, more requests than
+connections take turns, a transaction keeps its connection and its rows, and one that a request
+left open ends with it. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
+`_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with
+`_PORT` and `_DB`; that database is flushed).
 
 ## License
 
