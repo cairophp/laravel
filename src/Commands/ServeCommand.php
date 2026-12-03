@@ -24,6 +24,7 @@ final class ServeCommand extends Command implements SignalableCommandInterface
                     {--threads= : The number of PHP threads, each with one booted app (auto: one for each CPU)}
                     {--in-flight= : The requests each thread runs at once}
                     {--max-requests= : The requests for each of them before the thread is replaced (0: never)}
+                    {--timeout= : The seconds a request may take}
                     {--pool= : Connections from pools of the thread: request, statement or off}
                     {--pool-max= : The connections a thread opens to one server}
                     {--warm=* : A path that each thread requests once before it serves (repeat it for more)}

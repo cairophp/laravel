@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Cairo\Laravel;
 
 use Cairo\App;
+use Cairo\Context;
 use Cairo\Http\Adapter;
 use Cairo\Http\Request;
 use Cairo\Http\Response;
 use Cairo\Http\Server;
+use Cairo\Middleware;
 use Cairo\World;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Application;
@@ -85,7 +87,8 @@ final class Runtime
     /**
      * Declares on $app how the threads run (how many, the requests each has
      * in flight, when it is replaced) and on $http the app's public
-     * directory and the fallback route that Laravel answers.
+     * directory, the time a request may take and the fallback route that
+     * Laravel answers.
      */
     public function serve(App $app, Server $http): void
     {
@@ -96,6 +99,7 @@ final class Runtime
         $app->maxInFlight($settings->inFlight);
         $app->maxRequests($settings->maxRequests * $settings->inFlight);
         $http->publicDir($laravel->publicPath());
+        $http->use(Middleware::timeout($settings->timeout));
 
         // Before the app's objects are kept: what is done here every world starts with.
         Warm::app($laravel);
@@ -109,9 +113,13 @@ final class Runtime
                 error_log("one for all requests: $what ($count)");
             }
         }
-        $http->fallback(static function (Request $req) use ($shared, $laravel): Response {
+        $timeout = $settings->timeout;
+        $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout): Response {
+            // As under PHP-FPM and Octane, a client that leaves does not end its request in the
+            // middle of its writes: the request runs under a context that only its deadline ends.
+            $whole = $ctx->withoutCancel(min($ctx->remaining(), $timeout));
             try {
-                return (new World())->run(static fn (): Response => self::answer($laravel, $req));
+                return (new World())->run(static fn (): Response => $whole->run(static fn (): Response => self::answer($laravel, $req)));
             } finally {
                 // Outside every world again: what the requests share is looked at from here.
                 foreach ($shared->leaks?->check() ?? [] as $line) {
