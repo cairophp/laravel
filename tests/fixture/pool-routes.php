@@ -1,0 +1,76 @@
+<?php
+
+// Routes of tests/PoolTest.php: a connection named "pooled" to the database
+// of CAIRO_LARAVEL_TEST_DB_*, with the pool settings the test asks for.
+
+use Cairo\Laravel\Pools;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+
+if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
+    return;
+}
+
+config(['database.connections.pooled' => [
+    'driver' => getenv('CAIRO_LARAVEL_TEST_DB_DRIVER') ?: 'mysql',
+    'host' => getenv('CAIRO_LARAVEL_TEST_DB_HOST') ?: '127.0.0.1',
+    'port' => getenv('CAIRO_LARAVEL_TEST_DB_PORT') ?: '3306',
+    'database' => getenv('CAIRO_LARAVEL_TEST_DB_DATABASE'),
+    'username' => getenv('CAIRO_LARAVEL_TEST_DB_USERNAME') ?: 'root',
+    'password' => (string) getenv('CAIRO_LARAVEL_TEST_DB_PASSWORD'),
+    'charset' => 'utf8mb4',
+    'prefix' => '',
+    'pool' => json_decode(getenv('CAIRO_LARAVEL_TEST_POOL') ?: '[]', true),
+]]);
+
+$db = static fn () => DB::connection('pooled');
+// The server's own name for the connection a statement ran on.
+$on = static fn (): int => (int) $db()->scalar(
+    $db()->getDriverName() === 'pgsql' ? 'select pg_backend_pid()' : 'select connection_id()'
+);
+
+Route::get('/cairo-test/pool/reset', function () use ($db) {
+    $db()->statement('drop table if exists cairo_pool_test');
+    $db()->statement('create table cairo_pool_test (id int primary key, who int not null)');
+    return ['ok' => true];
+});
+
+// Two statements with a pause between them: on which connections did they run?
+Route::get('/cairo-test/pool/ids/{ms}', function (int $ms) use ($on) {
+    $first = $on();
+    usleep($ms * 1000);
+    return ['first' => $first, 'second' => $on()];
+});
+
+// A transaction with a nested one, while others run theirs: odd ones roll back.
+Route::get('/cairo-test/pool/tx/{i}', function (int $i) use ($db, $on) {
+    $db()->beginTransaction();
+    $began = $on();
+    $db()->table('cairo_pool_test')->insert(['id' => $i, 'who' => $i]);
+    usleep(100_000);
+    $inner = $db()->transaction(function () use ($db, $i): int {
+        $db()->table('cairo_pool_test')->insert(['id' => 1000 + $i, 'who' => $i]);
+        return $db()->transactionLevel();
+    });
+    $seen = $db()->table('cairo_pool_test')->where('who', $i)->count();
+    $ended = $on();
+    $i % 2 === 1 ? $db()->rollBack() : $db()->commit();
+    return ['same' => $began === $ended, 'seen' => $seen, 'inner' => $inner, 'after' => $db()->transactionLevel()];
+});
+
+// A request that ends with its transaction open.
+Route::get('/cairo-test/pool/left-open/{i}', function (int $i) use ($db) {
+    $db()->beginTransaction();
+    $db()->table('cairo_pool_test')->insert(['id' => $i, 'who' => $i]);
+    return ['level' => $db()->transactionLevel()];
+});
+
+Route::get('/cairo-test/pool/insert/{i}', function (int $i) use ($db) {
+    $before = $db()->transactionLevel();
+    $db()->transaction(fn () => $db()->table('cairo_pool_test')->insert(['id' => $i, 'who' => $i]));
+    return ['before' => $before, 'after' => $db()->transactionLevel()];
+});
+
+Route::get('/cairo-test/pool/rows', fn () => $db()->table('cairo_pool_test')->orderBy('id')->pluck('id')->all());
+
+Route::get('/cairo-test/pool/stats', fn () => array_values(Pools::stats()));
