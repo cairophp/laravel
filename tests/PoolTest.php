@@ -86,7 +86,7 @@ final class PoolTest extends ServerCase
     #[DataProvider('ways')]
     public function testATransactionLeftOpenEndsWithItsRequest(string $serve, string $hold): void
     {
-        $this->serve($serve, $hold, 1, '--concurrency=1');
+        $this->serve($serve, $hold, 1, '--in-flight=1');
         $this->json('/cairo-test/pool/reset');
         self::assertSame(['level' => 1], $this->json('/cairo-test/pool/left-open/1'));
         // The same app and the same connection serve the next request.
@@ -94,7 +94,7 @@ final class PoolTest extends ServerCase
         self::assertSame([2], $this->json('/cairo-test/pool/rows'));
     }
 
-    private function serve(string $serve, string $hold, int $max, string $concurrency = '--concurrency=8'): void
+    private function serve(string $serve, string $hold, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_DB_DATABASE (a MySQL, MariaDB or PostgreSQL database)');

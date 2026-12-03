@@ -25,7 +25,7 @@ final class ServerTest extends ServerCase
     #[DataProvider('serves')]
     public function testStateDoesNotCarryOver(string $serve): void
     {
-        $this->start('--concurrency=1', "--serve={$serve}");
+        $this->start('--in-flight=1', "--serve={$serve}");
         self::assertSame(['user' => 7], $this->json('/cairo-test/login/7'));
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
         $this->json('/cairo-test/mixed/3');
@@ -35,7 +35,7 @@ final class ServerTest extends ServerCase
     #[DataProvider('serves')]
     public function testRequestsAtOnceInOneAppHaveTheirOwnState(string $serve): void
     {
-        $this->start('--concurrency=8', "--serve={$serve}");
+        $this->start('--in-flight=8', "--serve={$serve}");
         $start = microtime(true);
         $answers = $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/mixed/{$i}", range(1, 40)));
         $took = microtime(true) - $start;
@@ -66,7 +66,7 @@ final class ServerTest extends ServerCase
     #[DataProvider('serves')]
     public function testWhatAClosureCapturedIsTheRequestsOwn(string $serve): void
     {
-        $this->start('--concurrency=8', "--serve={$serve}");
+        $this->start('--in-flight=8', "--serve={$serve}");
         $answers = array_map(
             static fn (string $answer): array => json_decode($answer, true),
             $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/captured/{$i}", range(1, 8)))
@@ -81,7 +81,7 @@ final class ServerTest extends ServerCase
      */
     public function testTheLeakWatchNamesWhatRequestsShare(): void
     {
-        $this->startWith(['CAIRO_LARAVEL_LEAKS' => '1'], '--concurrency=8');
+        $this->start('--in-flight=8', '--leaks');
         $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/mixed/{$i}", range(1, 8)));
         self::assertSame(['held' => 1], $this->json('/cairo-test/shared/5'));
         self::assertSame(['held' => 2], $this->json('/cairo-test/shared/6'));
@@ -98,7 +98,7 @@ final class ServerTest extends ServerCase
 
     public function testEveryRequestOfAThreadIsServedByTheSameApp(): void
     {
-        $this->start('--concurrency=8');
+        $this->start('--in-flight=8');
         $answers = array_map(
             static fn (string $answer): array => json_decode($answer, true),
             $this->atOnce(array_fill(0, 8, '/cairo-test/thread/200')),

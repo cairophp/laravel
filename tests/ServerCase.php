@@ -8,7 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
 /**
- * Starts `php artisan cairo:shared` on a real Laravel app
+ * Starts `php artisan cairo:serve` on a real Laravel app
  * (CAIRO_LARAVEL_TEST_APP, made by tests/fixture/setup.sh) with the cairo
  * binary of CAIRO_BINARY, and talks to it over HTTP.
  */
@@ -25,12 +25,6 @@ abstract class ServerCase extends TestCase
 
     protected function start(string ...$options): void
     {
-        $this->startWith([], ...$options);
-    }
-
-    /** @param array<string, string> $env for the server, besides this process's */
-    protected function startWith(array $env, string ...$options): void
-    {
         $app = getenv('CAIRO_LARAVEL_TEST_APP');
         $binary = getenv('CAIRO_BINARY');
         if (!$app || !$binary) {
@@ -38,7 +32,7 @@ abstract class ServerCase extends TestCase
         }
         $port = self::freePort();
         self::$base = "http://127.0.0.1:{$port}";
-        self::$server = new Process([PHP_BINARY, 'artisan', 'cairo:shared', "--port={$port}", '--workers=1', "--binary={$binary}", ...$options], $app, $env);
+        self::$server = new Process([PHP_BINARY, 'artisan', 'cairo:serve', "--port={$port}", '--threads=1', "--binary={$binary}", ...$options], $app);
         self::$server->start();
         $deadline = microtime(true) + 30;
         while (@file_get_contents(self::$base . '/cairo-test/hello') !== 'hello') {

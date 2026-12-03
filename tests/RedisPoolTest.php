@@ -73,7 +73,7 @@ final class RedisPoolTest extends ServerCase
     #[DataProvider('serves')]
     public function testATransactionLeftOpenEndsWithItsRequest(string $serve): void
     {
-        $this->serve($serve, 1, '--concurrency=1');
+        $this->serve($serve, 1, '--in-flight=1');
         self::assertSame(['queued' => 'QUEUED'], $this->json('/cairo-test/redis/left-open/1'));
         // The next request has the only client the pool may open: a new one.
         self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/open:1'));
@@ -81,7 +81,7 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['value' => '7'], $this->json('/cairo-test/redis/get/value:7'));
     }
 
-    private function serve(string $serve, int $max, string $concurrency = '--concurrency=8'): void
+    private function serve(string $serve, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_REDIS_HOST (a Redis server whose database 15 may be flushed)');

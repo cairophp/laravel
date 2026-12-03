@@ -1,0 +1,47 @@
+<?php
+
+return [
+
+    /*
+     | Where the server listens. `php artisan cairo:serve --host= --port=` win over these.
+     */
+    'host' => env('CAIRO_HOST', '127.0.0.1'),
+    'port' => (int) env('CAIRO_PORT', 8000),
+
+    /*
+     | PHP threads, each with one booted app: "auto" is one for each CPU.
+     */
+    'threads' => env('CAIRO_THREADS', 'auto'),
+
+    /*
+     | Requests a thread runs at once. Each has a world to itself on the thread's
+     | one app: what it does to the app is its own, and the app's memory is there once.
+     */
+    'in_flight' => (int) env('CAIRO_IN_FLIGHT', 8),
+
+    /*
+     | Requests for each of those before the thread is replaced by a new one, which
+     | boots the app again. 0 for never.
+     */
+    'max_requests' => 500,
+
+    /*
+     | Database connections and Redis clients (Predis) come from pools of the thread,
+     | so no request owns one while it does not use it:
+     |   "request"    a request keeps its database connection until it ends,
+     |   "statement"  the connection goes back after each statement, as in Go
+     |                (a transaction keeps its connection until it ends),
+     |   "off"        every world has connections of its own.
+     | pool_max: the connections a thread opens to one server (null: in_flight).
+     */
+    'pool' => env('CAIRO_POOL', 'request'),
+    'pool_max' => null,
+
+    /*
+     | The leak watch: after every request, log what the requests share and one of
+     | them changed (the contents of PHP's own collections, properties that were
+     | added to an object). For development: it looks at every object of the app.
+     */
+    'leaks' => (bool) env('CAIRO_LEAKS', false),
+
+];
