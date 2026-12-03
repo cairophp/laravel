@@ -21,7 +21,7 @@ final class SharedCommand extends Command implements SignalableCommandInterface
                     {--workers=auto : The number of PHP threads, each with one booted app}
                     {--concurrency=8 : The requests each thread runs at once}
                     {--max-requests=500 : The number of requests for each of them before the thread is replaced}
-                    {--serve=octane : octane (the worker of Octane, in a view that is used again), kernel or router (a new view for each request, no Octane)}
+                    {--serve=octane : octane, kernel or router (worlds), copies or copy (no worlds: a copy of the app that is used again, or a new one for each request)}
                     {--binary= : The path to the cairo binary}';
 
     /** @var string */

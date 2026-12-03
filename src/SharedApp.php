@@ -77,7 +77,7 @@ final class SharedApp
      *
      * @param list<object> $objects
      */
-    private static function closeConnections(Application $app, array $objects): void
+    public static function closeConnections(Application $app, array $objects): void
     {
         foreach ($objects as $object) {
             if ($object instanceof Connection) {

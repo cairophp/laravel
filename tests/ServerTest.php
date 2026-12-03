@@ -28,7 +28,7 @@ final class ServerTest extends TestCase
     /** @return array<string, array{0: string}> */
     public static function serves(): array
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel'], 'router' => ['router']];
+        return ['octane' => ['octane'], 'kernel' => ['kernel'], 'router' => ['router'], 'copies' => ['copies'], 'copy' => ['copy']];
     }
 
     #[DataProvider('serves')]
@@ -65,6 +65,28 @@ final class ServerTest extends TestCase
         }
         // 40 requests waiting 100 ms each, 8 at a time on one thread.
         self::assertLessThan(2.0, $took, sprintf('took %.2fs: requests did not overlap', $took));
+    }
+
+    /**
+     * What a closure captured with `use`: on worlds it is the request's as
+     * every object of the app is. On copies it stays the booted app's, which
+     * the requests of a thread share: the limit of doing without worlds.
+     */
+    #[DataProvider('serves')]
+    public function testWhatAClosureCapturedIsTheRequestsOwnOnWorldsOnly(string $serve): void
+    {
+        $this->start('--concurrency=8', "--serve={$serve}");
+        $answers = array_map(
+            static fn (string $answer): array => json_decode($answer, true),
+            $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/captured/{$i}", range(1, 8)))
+        );
+        $own = array_map(static fn (int $i): array => ['captured' => $i, 'app' => $i], range(1, 8));
+        if ($serve === 'copies' || $serve === 'copy') {
+            // One object for all: most of the eight read what the last of them wrote.
+            self::assertLessThan(8, count(array_unique(array_column($answers, 'captured'))));
+        } else {
+            self::assertSame($own, $answers);
+        }
     }
 
     public function testEveryRequestOfAThreadIsServedByTheSameApp(): void

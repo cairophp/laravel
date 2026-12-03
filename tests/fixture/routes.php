@@ -64,3 +64,12 @@ Route::get('/cairo-test/thread/{ms}', function (int $ms) {
     usleep($ms * 1000);
     return ['thread' => cairo_test_thread(), 'app' => spl_object_id(app('events'))];
 });
+
+// A closure that captured an object of the app when the routes loaded, as a
+// package's service provider does with `use ($app)`.
+app()->instance('cairo-test.box', $box = new Illuminate\Support\Fluent());
+Route::get('/cairo-test/captured/{value}', function (int $value) use ($box) {
+    $box->value = $value;
+    usleep(300_000);
+    return ['captured' => $box->value, 'app' => app('cairo-test.box')->value];
+});
