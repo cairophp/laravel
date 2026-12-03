@@ -94,6 +94,18 @@ final class PoolTest extends ServerCase
         self::assertSame([2], $this->json('/cairo-test/pool/rows'));
     }
 
+    #[DataProvider('serves')]
+    public function testConcurrentTasksQueryOnConnectionsOfTheirOwn(string $serve): void
+    {
+        $this->serve($serve, 'request', 4);
+        $answer = $this->json('/cairo-test/pool/concurrency');
+        self::assertLessThan(500, $answer['ms'], 'three queries of 200 ms did not overlap');
+        self::assertCount(3, array_unique($answer['tasks']), 'two tasks at once had one connection');
+        self::assertNotContains($answer['mine'], $answer['tasks'], "a task ran on the request's connection");
+        self::assertSame($answer['mine'], $answer['still'], 'the request lost its connection to a task');
+        $this->assertAllBack(4);
+    }
+
     private function serve(string $serve, string $hold, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
