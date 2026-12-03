@@ -74,5 +74,15 @@ Route::get('/cairo-test/captured/{value}', function (int $value) use ($box) {
     return ['captured' => $box->value, 'app' => app('cairo-test.box')->value];
 });
 
+// What is no declared property is one for all the requests of a thread: what
+// an ArrayObject holds, and a property that is added to an object.
+app()->instance('cairo-test.bag', new ArrayObject());
+app()->instance('cairo-test.thing', new stdClass());
+Route::get('/cairo-test/shared/{value}', function (int $value) {
+    app('cairo-test.bag')[] = $value;
+    app('cairo-test.thing')->added = $value;
+    return ['held' => count(app('cairo-test.bag'))];
+});
+
 require __DIR__ . '/pool-routes.php';
 require __DIR__ . '/redis-routes.php';

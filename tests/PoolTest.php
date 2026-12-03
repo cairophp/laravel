@@ -17,7 +17,7 @@ final class PoolTest extends ServerCase
     public static function ways(): array
     {
         $ways = [];
-        foreach (['octane', 'copies', 'kernel'] as $serve) {
+        foreach (['octane', 'kernel'] as $serve) {
             foreach (['request', 'statement'] as $hold) {
                 $ways["{$serve}, {$hold}"] = [$serve, $hold];
             }
@@ -28,7 +28,7 @@ final class PoolTest extends ServerCase
     /** @return array<string, array{0: string}> */
     public static function serves(): array
     {
-        return ['octane' => ['octane'], 'copies' => ['copies'], 'kernel' => ['kernel']];
+        return ['octane' => ['octane'], 'kernel' => ['kernel']];
     }
 
     #[DataProvider('serves')]

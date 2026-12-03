@@ -10,7 +10,7 @@ use Symfony\Component\Console\Command\SignalableCommandInterface;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
-/** EXPERIMENT: serves the app with one booted app for each PHP thread. */
+/** Serves the app with one booted app for each PHP thread, and a world on it for each request in flight. */
 #[AsCommand(name: 'cairo:shared')]
 final class SharedCommand extends Command implements SignalableCommandInterface
 {
@@ -21,13 +21,13 @@ final class SharedCommand extends Command implements SignalableCommandInterface
                     {--workers=auto : The number of PHP threads, each with one booted app}
                     {--concurrency=8 : The requests each thread runs at once}
                     {--max-requests=500 : The number of requests for each of them before the thread is replaced}
-                    {--serve=octane : octane, kernel or router (worlds), copies or copy (no worlds: a copy of the app that is used again, or a new one for each request)}
-                    {--pool= : Database connections and Redis clients from pools of the thread: request (a request keeps its database connection) or statement (it goes back after each statement, as in Go)}
+                    {--serve=octane : octane (Octane\'s worker, in a world that is used again), kernel (a new world for each request, through Laravel\'s HTTP kernel) or router}
+                    {--pool=request : Database connections and Redis clients come from pools of the thread: request (a request keeps its database connection), statement (it goes back after each statement, as in Go) or off (each world has its own connections)}
                     {--pool-max= : The connections a thread opens to one server (the concurrency)}
                     {--binary= : The path to the cairo binary}';
 
     /** @var string */
-    protected $description = 'EXPERIMENT: serve the app on Cairo with one booted app for all the requests of a thread';
+    protected $description = 'Serve the app on Cairo with one booted app for all the requests of a thread';
 
     private ?Process $server = null;
 
@@ -39,8 +39,12 @@ final class SharedCommand extends Command implements SignalableCommandInterface
             $this->components->error('The cairo binary was not found: put it on PATH or in the project root, or pass --binary.');
             return 1;
         }
-        if (!in_array((string) $this->option('pool'), ['', 'request', 'statement'], true)) {
-            $this->components->error('--pool takes request or statement.');
+        if (!in_array($this->option('serve'), ['octane', 'kernel', 'router'], true)) {
+            $this->components->error('--serve takes octane, kernel or router.');
+            return 1;
+        }
+        if (!in_array($this->option('pool'), ['request', 'statement', 'off'], true)) {
+            $this->components->error('--pool takes request, statement or off.');
             return 1;
         }
         $this->server = new Process([$binary, 'serve', dirname(__DIR__, 2) . '/bin/shared-worker.php'], base_path(), [
@@ -59,7 +63,7 @@ final class SharedCommand extends Command implements SignalableCommandInterface
             'CAIRO_LARAVEL_PUBLIC_PATH' => public_path(),
         ], null, null);
         $this->server->start();
-        $this->components->info("Server running on http://{$this->option('host')}:{$this->option('port')} (one shared app for each thread: an experiment).");
+        $this->components->info("Server running on http://{$this->option('host')}:{$this->option('port')} (one app for each thread, a world for each request in flight).");
         foreach ($this->server as $output) {
             $this->output->write($output);
         }

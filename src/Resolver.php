@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Facade;
 use Throwable;
 
 /**
- * EXPERIMENT: a request served without Octane, in a world of its own
+ * A request served without Octane, in a world of its own
  * (SharedApp without reuse), where the app is as boot left it.
  *
  * With the kernel a request takes Laravel's whole way: the global

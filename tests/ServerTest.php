@@ -19,7 +19,7 @@ final class ServerTest extends ServerCase
     /** @return array<string, array{0: string}> */
     public static function serves(): array
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel'], 'router' => ['router'], 'copies' => ['copies'], 'copy' => ['copy']];
+        return ['octane' => ['octane'], 'kernel' => ['kernel'], 'router' => ['router']];
     }
 
     #[DataProvider('serves')]
@@ -59,25 +59,41 @@ final class ServerTest extends ServerCase
     }
 
     /**
-     * What a closure captured with `use`: on worlds it is the request's as
-     * every object of the app is. On copies it stays the booted app's, which
-     * the requests of a thread share: the limit of doing without worlds.
+     * What a closure captured with `use` is the request's own as every
+     * object of the app is: the closure names the app's object, and the
+     * values of that object are the world's.
      */
     #[DataProvider('serves')]
-    public function testWhatAClosureCapturedIsTheRequestsOwnOnWorldsOnly(string $serve): void
+    public function testWhatAClosureCapturedIsTheRequestsOwn(string $serve): void
     {
         $this->start('--concurrency=8', "--serve={$serve}");
         $answers = array_map(
             static fn (string $answer): array => json_decode($answer, true),
             $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/captured/{$i}", range(1, 8)))
         );
-        $own = array_map(static fn (int $i): array => ['captured' => $i, 'app' => $i], range(1, 8));
-        if ($serve === 'copies' || $serve === 'copy') {
-            // One object for all: most of the eight read what the last of them wrote.
-            self::assertLessThan(8, count(array_unique(array_column($answers, 'captured'))));
-        } else {
-            self::assertSame($own, $answers);
-        }
+        self::assertSame(array_map(static fn (int $i): array => ['captured' => $i, 'app' => $i], range(1, 8)), $answers);
+    }
+
+    /**
+     * What is no declared property is one for all requests, and the leak
+     * watch names what a request changed of it. The requests' own state
+     * leaves the booted app as it was.
+     */
+    public function testTheLeakWatchNamesWhatRequestsShare(): void
+    {
+        $this->startWith(['CAIRO_LARAVEL_LEAKS' => '1'], '--concurrency=8');
+        $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/mixed/{$i}", range(1, 8)));
+        self::assertSame(['held' => 1], $this->json('/cairo-test/shared/5'));
+        self::assertSame(['held' => 2], $this->json('/cairo-test/shared/6'));
+        $deadline = microtime(true) + 5;
+        do {
+            usleep(50_000);
+            $log = self::$server->getOutput() . self::$server->getErrorOutput();
+        } while (substr_count($log, 'one for all requests, and a request changed it') < 2 && microtime(true) < $deadline);
+        $log = str_replace('\\\\', '\\', $log);   // the server's log writes a backslash twice
+        self::assertStringContainsString('one for all requests, and a request changed it: what the ArrayObject in Illuminate\\Foundation\\Application::$instances holds', $log);
+        self::assertStringContainsString('one for all requests, and a request changed it: stdClass::$added, a property that was added to the object', $log);
+        self::assertStringNotContainsString('the booted app changed outside every world', $log);
     }
 
     public function testEveryRequestOfAThreadIsServedByTheSameApp(): void

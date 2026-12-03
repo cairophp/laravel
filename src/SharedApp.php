@@ -10,7 +10,7 @@ use Illuminate\Foundation\Application;
 use Laravel\Octane\Worker;
 
 /**
- * EXPERIMENT: one booted app for all the requests of a PHP thread.
+ * One booted app for all the requests of a PHP thread.
  *
  * The thread boots one app, outside every world. Then each object the app is
  * made of is kept (Cairo\World::keep()): from there on a world has its own
@@ -39,8 +39,11 @@ final class SharedApp
     /** @var array<string, int> what stays one for all requests (ObjectGraph::shared()) */
     public readonly array $shared;
 
+    /** With $watch: what looks, after a request, for what the requests share and one of them changed. */
+    public readonly ?Leaks $leaks;
+
     /** @param Worker $worker booted, outside every world */
-    public function __construct(private readonly Worker $worker, private readonly bool $reuse = true)
+    public function __construct(private readonly Worker $worker, private readonly bool $reuse = true, bool $watch = false)
     {
         $app = $worker->application();
         $objects = ObjectGraph::of($app);
@@ -48,6 +51,7 @@ final class SharedApp
         $this->objects = count($objects);
         $this->shared = ObjectGraph::shared($objects);
         $this->slots = World::keep($objects);
+        $this->leaks = $watch ? new Leaks($objects) : null;
     }
 
     /**

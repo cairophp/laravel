@@ -16,7 +16,7 @@ final class RedisPoolTest extends ServerCase
     /** @return array<string, array{0: string}> */
     public static function serves(): array
     {
-        return ['octane' => ['octane'], 'copies' => ['copies'], 'kernel' => ['kernel']];
+        return ['octane' => ['octane'], 'kernel' => ['kernel']];
     }
 
     #[DataProvider('serves')]

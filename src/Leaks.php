@@ -4,16 +4,21 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use ArrayObject;
 use Closure;
-use ReflectionClass;
-use Throwable;
+use Countable;
+use DateTimeInterface;
 
 /**
- * What the requests of a thread still share when each runs on a copy of the
- * app (Copies), found by looking: the objects of the booted app that
- * changed although no request runs on it, and the statics of classes that
- * loaded after the copies' statics were listed and hold something. A
- * diagnostic: it reads every object of the app at each check.
+ * What the requests of a thread still share on their one app (SharedApp),
+ * found by looking, outside every world, after a request. A world has its
+ * own values for declared properties only, so what is no declared property
+ * is one for all requests: a property that was added to an object, and
+ * what one of PHP's own objects holds (an ArrayObject, an SplObjectStorage,
+ * a WeakMap, a date). The check reports each of those that a request
+ * changed, and a declared property of the booted app that changed, which
+ * only code outside every world can do. A diagnostic: it reads every object
+ * of the app at each check.
  */
 final class Leaks
 {
@@ -22,73 +27,64 @@ final class Leaks
     /** @var list<object> */
     private array $objects;
 
-    /** @var list<array<string, string>> by object: a print of each property */
+    /** @var list<array<string, string>> by object: a print of each thing it holds */
     private array $prints = [];
 
     /** @var array<string, true> what was reported */
     private array $reported = [];
 
-    /**
-     * @param list<object> $graph the booted app (ObjectGraph::of())
-     * @param array<class-string, true> $covered the classes whose statics a copy has its own of
-     */
-    public function __construct(array $graph, private readonly array $covered)
+    /** @var array<int, string> by the id of an object: a property of the app that holds it */
+    private array $holders = [];
+
+    /** @param list<object> $graph the booted app (ObjectGraph::of()) */
+    public function __construct(array $graph)
     {
-        $this->objects = array_values(array_filter($graph, static fn (object $object): bool => !$object instanceof Closure));
+        // Not Cairo's own objects (a pool): those are the thread's, and meant to be.
+        $this->objects = array_values(array_filter($graph, static fn (object $object): bool => !$object instanceof Closure
+            && (!str_starts_with($object::class, 'Cairo\\') || str_starts_with($object::class, 'Cairo\\Laravel\\'))));
         foreach ($this->objects as $i => $object) {
             $this->prints[$i] = self::prints($object);
+            foreach ((array) $object as $property => $value) {
+                $this->held($value, self::name($object, (string) $property), 2);
+            }
         }
     }
 
-    /** @return list<string> what was found since the last check */
+    /** Notes $holder for the objects in $value, through $arrays levels of arrays. */
+    private function held(mixed $value, string $holder, int $arrays): void
+    {
+        if (is_object($value)) {
+            $this->holders[spl_object_id($value)] ??= $holder;
+        } elseif (is_array($value) && $arrays > 0) {
+            foreach ($value as $item) {
+                $this->held($item, $holder, $arrays - 1);
+            }
+        }
+    }
+
+    /**
+     * Call it outside every world.
+     *
+     * @return list<string> what was found for the first time
+     */
     public function check(): array
     {
-        $found = [];
+        $new = [];
         foreach ($this->objects as $i => $object) {
-            foreach (self::prints($object) as $property => $print) {
-                if (($this->prints[$i][$property] ?? null) !== $print) {
-                    $found[] = 'the booted app changed: ' . self::label($object, $property);
+            $now = self::prints($object);
+            foreach ($now + $this->prints[$i] as $what => $print) {
+                if (($this->prints[$i][$what] ?? null) === ($now[$what] ?? null)) {
+                    continue;
+                }
+                $line = $this->line($object, (string) $what);
+                if (!isset($this->reported[$line])) {
+                    $this->reported[$line] = true;
+                    $new[] = $line;
                 }
             }
-        }
-        foreach (get_declared_classes() as $name) {
-            if (isset($this->covered[$name]) || AppCopy::runtime($name)) {
-                continue;
-            }
-            $class = new ReflectionClass($name);
-            if (!$class->isUserDefined()) {
-                continue;
-            }
-            foreach (self::held($class) as $property) {
-                $found[] = "one for the thread: {$name}::\${$property} (its class loaded after the server started)";
-            }
-        }
-        $new = [];
-        foreach ($found as $line) {
-            if (!isset($this->reported[$line])) {
-                $this->reported[$line] = true;
-                $new[] = $line;
-            }
+            $this->prints[$i] = $now;
         }
         return $new;
-    }
-
-    /** @return list<string> the statics $class declares whose value is not the declared one */
-    private static function held(ReflectionClass $class): array
-    {
-        $held = [];
-        try {
-            $declared = $class->getDefaultProperties();
-            foreach ($class->getStaticProperties() as $name => $value) {
-                $owner = $class->getProperty($name)->getDeclaringClass()->getName();
-                if ($owner === $class->getName() && self::print($value, self::ARRAYS) !== self::print($declared[$name] ?? null, self::ARRAYS)) {
-                    $held[] = $name;
-                }
-            }
-        } catch (Throwable) {
-            // A declared value that cannot be evaluated.
-        }
-        return $held;
     }
 
     /** @return array<string, string> */
@@ -97,6 +93,30 @@ final class Leaks
         $prints = [];
         foreach ((array) $object as $property => $value) {
             $prints[(string) $property] = self::print($value, self::ARRAYS);
+        }
+        if ($object instanceof ArrayObject) {
+            return ['' => self::print($object->getArrayCopy(), self::ARRAYS)] + self::declared($object);
+        }
+        if ($object instanceof DateTimeInterface) {
+            $prints[''] = $object->format('U.u e');
+        } elseif ($object instanceof Countable && (new \ReflectionClass($object))->isInternal()) {
+            $prints[''] = 'c' . count($object);
+        }
+        return $prints;
+    }
+
+    /**
+     * An ArrayObject's cast is what it holds: its own properties are read by name.
+     *
+     * @return array<string, string>
+     */
+    private static function declared(ArrayObject $object): array
+    {
+        $prints = [];
+        foreach ((new \ReflectionObject($object))->getProperties() as $property) {
+            if (!$property->isStatic() && $property->getDeclaringClass()->isUserDefined() && $property->isInitialized($object)) {
+                $prints["\0" . $property->getName()] = self::print($property->getValue($object), self::ARRAYS);
+            }
         }
         return $prints;
     }
@@ -122,8 +142,23 @@ final class Leaks
         return is_resource($value) ? 'r' . get_resource_id($value) : gettype($value) . ':' . var_export($value, true);
     }
 
+    /** $what is a key of an (array) cast, or '' for what one of PHP's own objects holds. */
+    private function line(object $object, string $what): string
+    {
+        if ($what === '') {
+            $holder = $this->holders[spl_object_id($object)] ?? null;
+            return 'one for all requests, and a request changed it: what the ' . $object::class
+                . ($holder !== null ? " in {$holder}" : '') . ' holds';
+        }
+        $name = self::name($object, $what);
+        if (!str_contains($what, "\0") && !property_exists($object::class, $what)) {
+            return "one for all requests, and a request changed it: {$name}, a property that was added to the object";
+        }
+        return "the booted app changed outside every world: {$name}";
+    }
+
     /** "Class::$property" from a key of an (array) cast. */
-    private static function label(object $object, string $property): string
+    private static function name(object $object, string $property): string
     {
         $parts = explode("\0", $property);
         return $object::class . '::$' . end($parts);
