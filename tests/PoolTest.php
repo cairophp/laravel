@@ -13,28 +13,15 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class PoolTest extends ServerCase
 {
-    /** @return array<string, array{0: string, 1: string}> how a request is served, how long it keeps its connection */
-    public static function ways(): array
+    /** @return array<string, array{0: string}> how long a request keeps its connection */
+    public static function holds(): array
     {
-        $ways = [];
-        foreach (['octane', 'kernel'] as $serve) {
-            foreach (['request', 'statement'] as $hold) {
-                $ways["{$serve}, {$hold}"] = [$serve, $hold];
-            }
-        }
-        return $ways;
+        return ['request' => ['request'], 'statement' => ['statement']];
     }
 
-    /** @return array<string, array{0: string}> */
-    public static function serves(): array
+    public function testRequestsAtOnceEachHaveTheirOwnConnection(): void
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel']];
-    }
-
-    #[DataProvider('serves')]
-    public function testRequestsAtOnceEachHaveTheirOwnConnection(string $serve): void
-    {
-        $this->serve($serve, 'request', 8);
+        $this->serve('request', 8);
         $answers = $this->all(array_fill(0, 8, '/cairo-test/pool/ids/100'));
         foreach ($answers as $answer) {
             self::assertSame($answer['first'], $answer['second'], 'a request changed connections between two statements');
@@ -43,10 +30,9 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(8);
     }
 
-    #[DataProvider('serves')]
-    public function testMoreRequestsThanConnectionsTakeTurns(string $serve): void
+    public function testMoreRequestsThanConnectionsTakeTurns(): void
     {
-        $this->serve($serve, 'request', 2);
+        $this->serve('request', 2);
         $start = microtime(true);
         $answers = $this->all(array_fill(0, 8, '/cairo-test/pool/ids/100'));
         $took = microtime(true) - $start;
@@ -56,10 +42,9 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(2);
     }
 
-    #[DataProvider('serves')]
-    public function testAStatementGivesItsConnectionBack(string $serve): void
+    public function testAStatementGivesItsConnectionBack(): void
     {
-        $this->serve($serve, 'statement', 2);
+        $this->serve('statement', 2);
         $this->json('/cairo-test/pool/ids/0');
         $start = microtime(true);
         $answers = $this->all(array_fill(0, 8, '/cairo-test/pool/ids/300'));
@@ -70,10 +55,10 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(2);
     }
 
-    #[DataProvider('ways')]
-    public function testATransactionKeepsItsConnectionAndItsRows(string $serve, string $hold): void
+    #[DataProvider('holds')]
+    public function testATransactionKeepsItsConnectionAndItsRows(string $hold): void
     {
-        $this->serve($serve, $hold, 8);
+        $this->serve($hold, 8);
         $this->json('/cairo-test/pool/reset');
         foreach ($this->all(array_map(static fn (int $i): string => "/cairo-test/pool/tx/{$i}", range(1, 8))) as $n => $answer) {
             self::assertSame(['same' => true, 'seen' => 2, 'inner' => 2, 'after' => 0], $answer, 'request ' . ($n + 1));
@@ -83,10 +68,10 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(8);
     }
 
-    #[DataProvider('ways')]
-    public function testATransactionLeftOpenEndsWithItsRequest(string $serve, string $hold): void
+    #[DataProvider('holds')]
+    public function testATransactionLeftOpenEndsWithItsRequest(string $hold): void
     {
-        $this->serve($serve, $hold, 1, '--in-flight=1');
+        $this->serve($hold, 1, '--in-flight=1');
         $this->json('/cairo-test/pool/reset');
         self::assertSame(['level' => 1], $this->json('/cairo-test/pool/left-open/1'));
         // The same app and the same connection serve the next request.
@@ -94,10 +79,9 @@ final class PoolTest extends ServerCase
         self::assertSame([2], $this->json('/cairo-test/pool/rows'));
     }
 
-    #[DataProvider('serves')]
-    public function testConcurrentTasksQueryOnConnectionsOfTheirOwn(string $serve): void
+    public function testConcurrentTasksQueryOnConnectionsOfTheirOwn(): void
     {
-        $this->serve($serve, 'request', 4);
+        $this->serve('request', 4);
         $answer = $this->json('/cairo-test/pool/concurrency');
         self::assertLessThan(500, $answer['ms'], 'three queries of 200 ms did not overlap');
         self::assertCount(3, array_unique($answer['tasks']), 'two tasks at once had one connection');
@@ -106,12 +90,12 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(4);
     }
 
-    private function serve(string $serve, string $hold, int $max, string $concurrency = '--in-flight=8'): void
+    private function serve(string $hold, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_DB_DATABASE (a MySQL, MariaDB or PostgreSQL database)');
         }
-        $this->start($concurrency, "--serve={$serve}", "--pool={$hold}", "--pool-max={$max}");
+        $this->start($concurrency, "--pool={$hold}", "--pool-max={$max}");
     }
 
     /**

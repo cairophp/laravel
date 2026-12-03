@@ -26,14 +26,13 @@ final class ServeCommand extends Command implements SignalableCommandInterface
                     {--max-requests= : The requests for each of them before the thread is replaced (0: never)}
                     {--pool= : Connections from pools of the thread: request, statement or off}
                     {--pool-max= : The connections a thread opens to one server}
-                    {--serve= : How a request reaches Laravel: octane, kernel or router}
                     {--warm=* : A path that each thread requests once before it serves (repeat it for more)}
                     {--leaks : Log what the requests share and one of them changed}
                     {--watch : Reload the app when its files change}
                     {--binary= : The path to the cairo binary}';
 
     /** @var string */
-    protected $description = 'Serve the app on Cairo: one booted app for each thread, a world on it for each request in flight';
+    protected $description = 'Serve the app on Cairo: one booted app for each thread, a new world on it for each request';
 
     private ?Process $server = null;
 
@@ -70,7 +69,7 @@ final class ServeCommand extends Command implements SignalableCommandInterface
         ], null, null);
         $this->server->start();
         $state->write((int) $this->server->getPid(), $settings->address());
-        $this->components->info("Server running on http://{$settings->address()} (one app for each thread, a world for each request in flight).");
+        $this->components->info("Server running on http://{$settings->address()} (one app for each thread, a new world for each request).");
         try {
             foreach ($this->server as $output) {
                 $this->output->write($output);

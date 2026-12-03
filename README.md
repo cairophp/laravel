@@ -3,8 +3,9 @@
 Laravel on the [Cairo](https://github.com/cairophp/cairo) application server.
 
 A PHP thread boots **one** app, and each request it runs at the same time gets a world on that
-app: its own values for everything the app's objects and static properties hold. Nothing in
-Laravel, in Octane or in a package is replaced or patched for it.
+app: its own values for everything the app's objects and static properties hold. A request
+starts with the app as boot left it and leaves nothing in it. Nothing in Laravel or in a package
+is replaced or patched for it, and the app needs no Laravel Octane.
 
 **Not a release yet.** It needs a Cairo with `Cairo\World::keep()`
 ([cairophp/cairo#138](https://github.com/cairophp/cairo/pull/138), merged, in the release after
@@ -71,7 +72,6 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server |
 | `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
 | `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
-| | `--serve` | `kernel` | How a request reaches Laravel, see below (`kernel`, `octane`, `router`) |
 | | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
 
 An option of `cairo:serve` wins over the configuration file, also when the configuration is
@@ -79,19 +79,14 @@ cached.
 
 ### A new world for each request
 
-A request runs in a **new** world, through Laravel's HTTP kernel: it starts with the app as boot
-left it, as under PHP-FPM, and what it did to the app is gone when it ends. Nothing has to be
-reset, so there is no list of resets that a package can be missing from.
+A request runs in a **new** world, through Laravel's HTTP kernel (its middleware, the router,
+`terminate()`): it starts with the app as boot left it, as under PHP-FPM, and what it did to the
+app is gone when it ends. Nothing has to be reset, so there is no list of resets that a package
+can be missing from.
 
-That is `--serve=kernel`, the default. Two others are there to compare with:
-
-| `--serve` | A request runs | Its state afterwards |
-|-----------|----------------|----------------------|
-| `kernel` | Laravel's HTTP kernel, in a new world | Dropped with the world |
-| `octane` | Octane's worker, unchanged, in a world that is used again | Kept for the next request of the same world, and reset by Octane's listeners, as in an Octane worker: what is on no list of resets stays |
-| `router` | The router, without the kernel, in a new world | As `kernel`. The global middleware and the terminating callbacks do not run: this one is here to measure what the kernel costs, not to serve an app |
-
-Both ways were measured before one became the default, on isolation and on speed.
+The other way, a world that is used again and reset between two requests by Laravel Octane's
+listeners, was built first (the package ran Octane's worker). Both ways were measured, on
+isolation and on speed, before that one was removed.
 
 Isolation: `tests/fixture/isolation-routes.php` has one request set state in 28 places where
 code keeps it, and a later request say what it still finds. With a new world it finds 5, all of
@@ -109,7 +104,7 @@ microseconds of the thread for a request, median of four runs):
 |---|---|---|---|
 | Octane's worker in a world that is used again | 794 | 2,182 | 3,614 |
 | A new world, nothing done before the requests | 488 | 2,595 | 4,148 |
-| **A new world after the warm boot (the default)** | **483** | **1,928** | **3,089** |
+| **A new world after the warm boot (what the package does)** | **483** | **1,928** | **3,089** |
 | A new world after the warm boot and three warm paths | 462 | 1,622 | 3,076 |
 | For the bound: a world that is used again, with no reset at all | 369 | 1,642 | 3,356 |
 
@@ -122,9 +117,10 @@ remembers: a model's boot, the inflector behind its table name, a service the co
 compiled route. A request that starts with the app as boot left it does those again, so the
 thread does them **once, before its requests**, and every world starts with them done:
 
-- Always: the Eloquent models of `app/Models` are booted, with the inflector, and the object of
-  the default database connection is made (it connects at its first query). No request is
-  involved, so nothing of a request is left in the app.
+- Always: the services nearly every request asks the container for are made (auth, cache, the
+  router, the session, views and so on), the Eloquent models of `app/Models` are booted, with
+  the inflector, and the object of the default database connection is made (it connects at its
+  first query). No request is involved, so nothing of a request is left in the app.
 - With `warm` in `config/cairo.php` (or `--warm=/ --warm=/login`): each thread also requests
   those paths once, through the HTTP kernel, before it serves. Whatever a request builds on its
   way is then built. Afterwards the container holds what it held before (the instances the warm
@@ -154,9 +150,8 @@ several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCAR
 `UNWATCH`, and for the rest of the request after `client()`.
 
 When every connection of a pool is out, a request waits for one, and only its fiber waits. A
-transaction that a request left open is rolled back when its connection goes back, and the next
-request in the same world starts with a transaction count of zero. A request that ends between
-`MULTI` and `EXEC` has its client closed.
+transaction that a request left open is rolled back when its connection goes back. A request
+that ends between `MULTI` and `EXEC` has its client closed.
 
 A connection in `config/database.php`, of a database or of Redis, takes a `pool` entry:
 
@@ -183,9 +178,8 @@ Laravel asks a connection for its class in the cache, the queue and the rate lim
 What is not pooled, and stays as Laravel has it: SQLite, a connection that was given a PDO by
 hand, the phpredis client (not built yet), and Redis clusters. `hold: statement` is taken for
 MySQL and MariaDB (on a Laravel that reads the id of an inserted row inside the statement) and
-PostgreSQL; elsewhere a request keeps its connection. The tasks of one request
-(`Octane::concurrently()`) each get a connection of their own, but share the `Connection`
-object and so its count of open transactions: a transaction belongs in one task.
+PostgreSQL; elsewhere a request keeps its connection. The tasks of `Concurrency::run()` each
+get a connection of their own.
 
 ## Concurrency
 
@@ -212,7 +206,9 @@ world of its own on the thread's app:
 - A task that throws gives the caller its own exception, once the other tasks have ended. With a
   timeout (Laravel 13) the tasks are given up and `Cairo\Context\DeadlineExceeded` is thrown.
 
-`Octane::concurrently()` is not on this driver yet.
+Laravel Octane's own API (`Octane::concurrently()`, `Octane::tick()`, its tables and cache) is
+not part of this package: an app that uses it runs on
+[cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane driver.
 
 ## What stays shared
 
@@ -238,6 +234,11 @@ changed, and a property of the booted app that changed outside every world. It r
 object of the app each time, so it is for a test run.
 
 ## What was tried and dropped
+
+Worlds that are used again, with Laravel Octane's worker and its resets between two requests:
+slower than a new world after the warm boot, and a later request found 16 of 28 kinds of state
+where a new world leaves 5 (the numbers are under [A new world for each
+request](#a-new-world-for-each-request)).
 
 Sharing one app with no worlds at all, on a copy of the app for each request
 (commit `5a7d3fa`): as fast, but PHP alone leaves two things shared that worlds keep apart, what

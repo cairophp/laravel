@@ -4,21 +4,12 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Tests;
 
-use PHPUnit\Framework\Attributes\DataProvider;
-
 /** Laravel's Concurrency::run() as fibers of the request's thread, each task in a world of its own. */
 final class ConcurrencyTest extends ServerCase
 {
-    /** @return array<string, array{0: string}> */
-    public static function serves(): array
+    public function testTasksOverlapAndEachHasItsOwnState(): void
     {
-        return ['octane' => ['octane'], 'kernel' => ['kernel']];
-    }
-
-    #[DataProvider('serves')]
-    public function testTasksOverlapAndEachHasItsOwnState(string $serve): void
-    {
-        $this->start('--in-flight=8', "--serve={$serve}");
+        $this->start('--in-flight=8');
         $answers = array_map(
             static fn (string $body): array => json_decode($body, true, 512, JSON_THROW_ON_ERROR),
             $this->atOnce(array_map(static fn (int $i): string => "/cairo-test/concurrency/{$i}", range(1, 8))),
