@@ -9,7 +9,8 @@ is replaced or patched for it, and the app needs no Laravel Octane.
 
 **No release yet.** The package has no version and is not on Packagist: it installs from this
 repository's `main`. It needs Cairo 0.12.0 or newer, the first release with
-`Cairo\World::keep()`. [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane
+`Cairo\World::keep()`, and 0.12.1 is the one to run: it has a fix for requests that are stopped
+at their timeout. [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane
 driver, is the released way to serve a Laravel app on Cairo.
 
 ## The idea
@@ -34,7 +35,7 @@ and 28 to 38% less memory.
 ## Try it
 
 The package is not on Packagist, and it needs the `cairo` binary of
-[Cairo 0.12.0](https://github.com/cairophp/cairo/releases) or newer.
+[Cairo 0.12.1](https://github.com/cairophp/cairo/releases) or newer.
 
 ```sh
 composer config repositories.cairo-laravel vcs https://github.com/cairophp/laravel
@@ -318,7 +319,9 @@ tests/fixture/setup.sh /tmp/app
 CAIRO_LARAVEL_TEST_APP=/tmp/app CAIRO_BINARY=/path/to/cairo vendor/bin/phpunit
 ```
 
-Without the two variables the tests skip.
+Without the two variables the tests skip. CI runs them all, none skipped, with the binary of a
+Cairo release for each PHP it is released for, a MariaDB and a Redis, and once a week against the
+newest Laravel.
 
 `tests/PoolTest.php` and `tests/RedisPoolTest.php` check the connection pools against a real
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
