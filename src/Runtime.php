@@ -6,6 +6,7 @@ namespace Cairo\Laravel;
 
 use Cairo\App;
 use Cairo\Context;
+use Cairo\Context\Canceled;
 use Cairo\Http\Adapter;
 use Cairo\Http\Request;
 use Cairo\Http\Response;
@@ -22,6 +23,7 @@ use Laravel\Octane\Events\RequestHandled;
 use Laravel\Octane\Events\RequestReceived;
 use Laravel\Octane\Events\RequestTerminated;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
 
 /**
@@ -128,7 +130,7 @@ final class Runtime
             // middle of its writes: the request runs under a context that only its deadline ends.
             $whole = $ctx->withoutCancel(min($ctx->remaining(), $timeout));
             try {
-                return (new World())->run(static fn (): Response => $whole->run(static fn (): Response => self::answer($laravel, $req)));
+                return (new World())->run(static fn (): Response => $whole->run(static fn (): Response => self::answer($laravel, $req, $ctx)));
             } finally {
                 // Outside every world again: what the requests share is looked at from here.
                 foreach ($shared->leaks?->check() ?? [] as $line) {
@@ -156,11 +158,29 @@ final class Runtime
     }
 
     /**
+     * A streamed response and a file are sent right here, while Laravel makes them, to the
+     * request's client, which only the request's own context reaches. That context ends when the
+     * client leaves, and what was writing to it stops at its next wait, as PHP stops a script that
+     * writes to a client that is gone: nothing to report.
+     */
+    private static function send(Context $client, LaravelRequest $request, SymfonyResponse $response): Response
+    {
+        try {
+            return $client->run(static fn (): Response => Adapter::fromSymfony($response, $request));
+        } catch (Canceled $e) {
+            if (!$client->err() instanceof Canceled) {
+                throw $e;
+            }
+            return new Response($response->getStatusCode());
+        }
+    }
+
+    /**
      * Laravel's whole way for a request: the HTTP kernel with its middleware, the router,
      * terminate(), and around them Octane's events, where Octane's worker fires them. The app is
      * its own sandbox: the request's world is what keeps its changes apart.
      */
-    private static function answer(Application $laravel, Request $req): Response
+    private static function answer(Application $laravel, Request $req, Context $client): Response
     {
         try {
             $request = Adapter::toSymfony($req, LaravelRequest::class);
@@ -169,7 +189,7 @@ final class Runtime
             $kernel = $laravel->make(Kernel::class);
             $response = $kernel->handle($request);
             $events->dispatch(new RequestHandled($laravel, $request, $response));
-            $out = Adapter::fromSymfony($response, $request);
+            $out = self::send($client, $request, $response);
             $kernel->terminate($request, $response);
             $events->dispatch(new RequestTerminated($laravel, $laravel, $request, $response));
             return $out;
