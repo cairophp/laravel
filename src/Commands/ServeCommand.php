@@ -39,7 +39,7 @@ final class ServeCommand extends Command implements SignalableCommandInterface
 
     public function handle(): int
     {
-        $binary = $this->option('binary') ?: ($_ENV['CAIRO_BINARY'] ?? null)
+        $binary = $this->option('binary') ?: env('CAIRO_BINARY')
             ?: (new ExecutableFinder())->find('cairo', null, [base_path()]);
         if (!is_string($binary) || !is_executable($binary)) {
             $this->components->error('The cairo binary was not found: put it on PATH or in the project root, or pass --binary.');
