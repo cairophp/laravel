@@ -43,16 +43,36 @@ abstract class ServerCase extends TestCase
         }
     }
 
-    /** @return array{0: int, 1: string} status and body */
-    protected function get(string $path): array
+    /**
+     * @param list<string> $headers
+     * @return array{0: int, 1: string} status and body
+     */
+    protected function get(string $path, array $headers = []): array
     {
         $h = curl_init(self::$base . $path);
         curl_setopt($h, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($h, CURLOPT_HTTPHEADER, $headers);
         $body = curl_exec($h);
         if ($body === false) {
             self::fail("{$path} got no answer (" . curl_error($h) . "), and the server said:\n" . self::$server?->getOutput() . self::$server?->getErrorOutput());
         }
         return [(int) curl_getinfo($h, CURLINFO_RESPONSE_CODE), $body];
+    }
+
+    /** @return array{0: float, 1: string} the seconds until the body's first bytes, and the body */
+    protected function timed(string $path): array
+    {
+        $start = microtime(true);
+        $early = null;
+        $body = '';
+        $h = curl_init(self::$base . $path);
+        curl_setopt($h, CURLOPT_WRITEFUNCTION, static function ($h, string $piece) use (&$early, &$body, $start): int {
+            $early ??= microtime(true) - $start;
+            $body .= $piece;
+            return strlen($piece);
+        });
+        curl_exec($h);
+        return [(float) $early, $body];
     }
 
     /** @return array<string, mixed> */

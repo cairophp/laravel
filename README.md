@@ -253,6 +253,11 @@ them. (Cairo's own rule, which a handler of a Cairo app gets, ends every wait of
 its client has left. The runtime runs Laravel under a context of `withoutCancel()` for the time
 the request has.)
 
+A response that is sent while it is made (`response()->stream()`, `eventStream()`, a download)
+is the exception: it writes to its client, so it stops at its next wait once the client has
+left, as PHP stops a script that writes to a client that is gone. Nothing is logged for it, and
+`terminate()` still runs.
+
 ## What stays shared
 
 Each request has its own values for declared properties and static properties. What it does not
@@ -299,6 +304,9 @@ booted before the first request, and that every request starts with what a warm 
 `tests/DeadlineTest.php` checks that a request past its timeout is answered 504 and stopped,
 waiting or not, that the request beside it and the one after it are untouched, that its
 transaction is rolled back, and that a request whose client left runs to its end.
+`tests/StreamTest.php` checks that a streamed response, an event stream and a download reach
+their client while they are made, eight at once on one thread, and that a stream stops when its
+client leaves.
 `tests/OctaneEventsTest.php` checks that listeners on Laravel Octane's events are called for
 each of the requests at once, in an app without Laravel Octane.
 `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
