@@ -12,11 +12,15 @@ use Cairo\Http\Response;
 use Cairo\Http\Server;
 use Cairo\Middleware;
 use Cairo\World;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\RegisterProviders;
 use Illuminate\Foundation\Bootstrap\SetRequestForConsole;
 use Illuminate\Http\Request as LaravelRequest;
+use Laravel\Octane\Events\RequestHandled;
+use Laravel\Octane\Events\RequestReceived;
+use Laravel\Octane\Events\RequestTerminated;
 use RuntimeException;
 use Throwable;
 
@@ -45,19 +49,24 @@ final class Runtime
     public static function boot(string $basePath): self
     {
         if (!method_exists(World::class, 'keep')) {
-            throw new RuntimeException('cairophp/laravel needs a Cairo with Cairo\\World::keep(): a release after 0.11.0.');
+            throw new RuntimeException('cairophp/laravel needs Cairo 0.12.0 or newer: this one has no Cairo\\World::keep().');
         }
         if (!is_file($file = $basePath . '/bootstrap/app.php')) {
             throw new RuntimeException("{$basePath} has no bootstrap/app.php: it is not the root of a Laravel app.");
         }
-        // What Octane's servers give their workers: Laravel and packages ask for it to know that the app lives on.
+        // What Octane's servers give their workers: Laravel and packages ask for it to know that the
+        // app lives on, and then follow its requests by Octane's events, which answer() fires.
         $_SERVER['LARAVEL_OCTANE'] = $_ENV['LARAVEL_OCTANE'] = 1;
+        if (!class_exists(RequestReceived::class)) {
+            require __DIR__ . '/Octane/events.php';
+        }
         $_ENV['APP_RUNNING_IN_CONSOLE'] = false;
         $laravel = require $file;
         // Providers ask for the request while they register: the console's stands in until a request comes.
         $laravel->beforeBootstrapping(RegisterProviders::class, static function (Application $laravel): void {
             (new SetRequestForConsole())->bootstrap($laravel);
         });
+        $laravel->booting(static fn () => self::withoutOctanesResets($laravel->make('config')));
         $laravel->make(Kernel::class)->bootstrap();
         $laravel->loadDeferredProviders();
         // An app that Composer did not tell of this package gets its provider here.
@@ -129,15 +138,40 @@ final class Runtime
         });
     }
 
-    /** Laravel's whole way for a request: the HTTP kernel with its middleware, the router, terminate(). */
+    /**
+     * Laravel Octane's own listeners reset the app between two requests of a worker. Here a new
+     * world does that, and they would cost every request more than the world does: in an app
+     * that has laravel/octane they are left out before Octane registers them, and the listeners
+     * the app added to `octane.listeners` itself stay.
+     */
+    private static function withoutOctanesResets(Repository $config): void
+    {
+        $config->set('octane.listeners', array_map(
+            static fn (array $listeners): array => array_values(array_filter(
+                $listeners,
+                static fn (mixed $listener): bool => !is_string($listener) || !str_starts_with($listener, 'Laravel\\Octane\\Listeners\\'),
+            )),
+            (array) $config->get('octane.listeners', []),
+        ));
+    }
+
+    /**
+     * Laravel's whole way for a request: the HTTP kernel with its middleware, the router,
+     * terminate(), and around them Octane's events, where Octane's worker fires them. The app is
+     * its own sandbox: the request's world is what keeps its changes apart.
+     */
     private static function answer(Application $laravel, Request $req): Response
     {
         try {
             $request = Adapter::toSymfony($req, LaravelRequest::class);
+            $events = $laravel->make('events');
+            $events->dispatch(new RequestReceived($laravel, $laravel, $request));
             $kernel = $laravel->make(Kernel::class);
             $response = $kernel->handle($request);
+            $events->dispatch(new RequestHandled($laravel, $request, $response));
             $out = Adapter::fromSymfony($response, $request);
             $kernel->terminate($request, $response);
+            $events->dispatch(new RequestTerminated($laravel, $laravel, $request, $response));
             return $out;
         } catch (Throwable $e) {
             report($e);

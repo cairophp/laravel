@@ -48,7 +48,10 @@ abstract class ServerCase extends TestCase
     {
         $h = curl_init(self::$base . $path);
         curl_setopt($h, CURLOPT_RETURNTRANSFER, true);
-        $body = (string) curl_exec($h);
+        $body = curl_exec($h);
+        if ($body === false) {
+            self::fail("{$path} got no answer (" . curl_error($h) . "), and the server said:\n" . self::$server?->getOutput() . self::$server?->getErrorOutput());
+        }
         return [(int) curl_getinfo($h, CURLINFO_RESPONSE_CODE), $body];
     }
 

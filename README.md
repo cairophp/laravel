@@ -7,10 +7,10 @@ app: its own values for everything the app's objects and static properties hold.
 starts with the app as boot left it and leaves nothing in it. Nothing in Laravel or in a package
 is replaced or patched for it, and the app needs no Laravel Octane.
 
-**Not a release yet.** It needs a Cairo with `Cairo\World::keep()`
-([cairophp/cairo#138](https://github.com/cairophp/cairo/pull/138), merged, in the release after
-0.11.0). To serve a Laravel app on a released Cairo today, use
-[cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane driver.
+**No release yet.** The package has no version and is not on Packagist: it installs from this
+repository's `main`. It needs Cairo 0.12.0 or newer, the first release with
+`Cairo\World::keep()`. [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane
+driver, is the released way to serve a Laravel app on Cairo.
 
 ## The idea
 
@@ -27,13 +27,14 @@ held after boot. A request runs in a world that no other request is in. The obje
 everything in them that no request changes, exist once, and Cairo swaps the values when it
 switches between two requests.
 
-Measured on a Laravel 13 app with 46 packages, 256 requests in flight on four threads: every one
+Measured on a Laravel 13 app with 47 packages, 256 requests in flight on four threads: every one
 of the 1,664 checks of the isolation suite right, the speed of a booted app for each request,
 and 28 to 38% less memory.
 
 ## Try it
 
-The package is not on Packagist.
+The package is not on Packagist, and it needs the `cairo` binary of
+[Cairo 0.12.0](https://github.com/cairophp/cairo/releases) or newer.
 
 ```sh
 composer config repositories.cairo-laravel vcs https://github.com/cairophp/laravel
@@ -109,7 +110,7 @@ microseconds of the thread for a request, median of four runs):
 | A new world after the warm boot and three warm paths | 462 | 1,622 | 3,076 |
 | For the bound: a world that is used again, with no reset at all | 369 | 1,642 | 3,356 |
 
-The suite of an app with 46 packages gives 1,664 of 1,664 checks right with each of them.
+The suite of an app with 47 packages gives 1,664 of 1,664 checks right with each of them.
 
 ### Warm boot
 
@@ -207,6 +208,24 @@ world of its own on the thread's app:
 - A task that throws gives the caller its own exception, once the other tasks have ended. With a
   timeout (Laravel 13) the tasks are given up and `Cairo\Context\DeadlineExceeded` is thrown.
 
+## Packages that support Laravel Octane
+
+A package that keeps something for a request in an app that lives on follows the requests by
+Laravel Octane's events. The runtime speaks that protocol: it sets `$_SERVER['LARAVEL_OCTANE']`,
+as Octane's servers do, and fires `RequestReceived`, `RequestHandled` and `RequestTerminated` of
+`Laravel\Octane\Events` around each request, where Octane's worker fires them, with the app as
+its own sandbox (the request's world is what keeps its changes apart). In an app that has no
+`laravel/octane` it declares those three classes and the contract `OperationTerminated` itself
+(`src/Octane/events.php`), so a listener that a package registered under their names is called
+either way. Laravel Telescope, for one, records a request from the first event to the last.
+
+In an app that has `laravel/octane` too, Octane's own listeners (`Laravel\Octane\Listeners`, in
+`octane.listeners`) are not registered: they reset the app between two requests of a worker, which
+a new world has done already, and they cost a request about 435 µs (hello of the bench app, one
+thread, 64 requests at once, medians of six runs: 540 µs without the events and 975 µs with
+Octane's listeners; measured again, 590 µs without the events and 585 µs with the events
+alone). The listeners that the app added to `octane.listeners` itself stay.
+
 Laravel Octane's own API (`Octane::concurrently()`, `Octane::tick()`, its tables and cache) is
 not part of this package: an app that uses it runs on
 [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane driver.
@@ -280,6 +299,8 @@ booted before the first request, and that every request starts with what a warm 
 `tests/DeadlineTest.php` checks that a request past its timeout is answered 504 and stopped,
 waiting or not, that the request beside it and the one after it are untouched, that its
 transaction is rolled back, and that a request whose client left runs to its end.
+`tests/OctaneEventsTest.php` checks that listeners on Laravel Octane's events are called for
+each of the requests at once, in an app without Laravel Octane.
 `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
 thread boots the app again) and stops. `tests/ConcurrencyTest.php` checks that the tasks of
 `Concurrency::run()` overlap and each have their own state.
@@ -298,6 +319,11 @@ connections take turns, a transaction keeps its connection and its rows, and one
 left open ends with it. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
 `_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with
 `_PORT` and `_DB`; that database is flushed).
+
+`tests/packages` is the package suite: an app with 47 packages that people install, a route for
+each one that can be asked something, and a runner that requires every one of 32 users at once
+to get their own answer, and Telescope to have recorded each request once. Its `README.md` has
+how to run it and the results.
 
 ## License
 
