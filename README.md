@@ -7,11 +7,11 @@ app: its own values for everything the app's objects and static properties hold.
 starts with the app as boot left it and leaves nothing in it. Nothing in Laravel or in a package
 is replaced or patched for it, and the app needs no Laravel Octane.
 
-**No release yet.** The package has no version and is not on Packagist: it installs from this
-repository's `main`. It needs Cairo 0.12.0 or newer, the first release with
-`Cairo\World::keep()`, and 0.12.1 is the one to run: it has a fix for requests that are stopped
-at their timeout. [cairophp/laravel-octane](https://github.com/cairophp/octane), the Octane
-driver, is the released way to serve a Laravel app on Cairo.
+It needs Cairo 0.12.0 or newer, the first release with `Cairo\World::keep()`, and 0.12.1 is the
+one to run: it has a fix for requests that are stopped at their timeout. Before 1.0 a minor
+version may change what the package's commands and configuration take.
+[cairophp/laravel-octane](https://github.com/cairophp/octane) is the driver for an app that is
+served through Laravel Octane's own commands.
 
 ## The idea
 
@@ -34,12 +34,11 @@ and 28 to 38% less memory.
 
 ## Try it
 
-The package is not on Packagist, and it needs the `cairo` binary of
-[Cairo 0.12.1](https://github.com/cairophp/cairo/releases) or newer.
+It needs the `cairo` binary of [Cairo 0.12.1](https://github.com/cairophp/cairo/releases) or
+newer, on `PATH` or in the app's root.
 
 ```sh
-composer config repositories.cairo-laravel vcs https://github.com/cairophp/laravel
-composer require cairophp/laravel:dev-main
+composer require cairophp/laravel
 php artisan cairo:install
 php artisan cairo:serve
 ```
