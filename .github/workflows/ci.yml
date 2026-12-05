@@ -36,7 +36,7 @@ jobs:
       matrix:
         php: ["8.3", "8.4", "8.5", "8.6"]
     env:
-      CAIRO_VERSION: v0.13.0
+      CAIRO_VERSION: v0.13.1
       CAIRO_LARAVEL_TEST_DB_DRIVER: mariadb
       CAIRO_LARAVEL_TEST_DB_HOST: 127.0.0.1
       CAIRO_LARAVEL_TEST_DB_DATABASE: cairo_laravel_test
