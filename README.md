@@ -299,6 +299,16 @@ Sharing one app with no worlds at all, on a copy of the app for each request
 a closure captured with `use ($app)` and the statics of classes that load after the server
 started, and 1,654 to 1,658 of the 1,664 checks were right.
 
+## Coding agents
+
+From Cairo 0.15.2, `cairo skills publish --laravel`, run in the app's
+directory, writes skills for coding agents (Claude Code, Codex, Copilot,
+Cursor, Gemini CLI and others) into `.agents/skills` and `.claude/skills`:
+Cairo's own, with its documentation, and one for Laravel on Cairo (this package and the Octane driver), so an agent knows
+how to write code that runs well on it. The skills name the binary's
+release: run the command again after each upgrade of Cairo
+([`cairo skills publish`](https://cairophp.github.io/docs/docs.html#command-line--cairo-skills-publish)).
+
 ## Tests
 
 `tests/ServerTest.php` serves a real Laravel app and checks that requests running at once in one
