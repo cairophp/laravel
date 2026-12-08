@@ -30,9 +30,10 @@ final class Pools
      *        one before it fails (none: until its deadline); lifetime, idle_time: seconds
      *        before a connection is retired
      * @param Closure(): mixed $connect opens one
+     * @param (Closure(mixed): void)|null $reset what a connection gets before the next request has it
      * @return Pool|null none where what is connected to cannot be told from another (its config holds code)
      */
-    public static function of(array $server, array $settings, Closure $connect): ?Pool
+    public static function of(array $server, array $settings, Closure $connect, ?Closure $reset = null): ?Pool
     {
         try {
             $key = hash('xxh128', serialize([$server, $settings]));
@@ -57,6 +58,7 @@ final class Pools
             acquireTimeout: isset($settings['wait']) ? (float) $settings['wait'] : null,
             maxLifetime: (float) ($settings['lifetime'] ?? 0),
             maxIdleTime: (float) ($settings['idle_time'] ?? 0),
+            reset: $reset,
         );
     }
 

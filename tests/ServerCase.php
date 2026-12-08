@@ -103,6 +103,18 @@ abstract class ServerCase extends TestCase
         return array_map(static fn ($h): string => (string) curl_multi_getcontent($h), $handles);
     }
 
+    /**
+     * The pools of --pool-max=$max among a thread's: the app's own SQLite file (its sessions)
+     * has a pool as well, with a limit of its own, and the request that asks holds its connection.
+     *
+     * @param list<array{open: int, idle: int, waiting: int, max: int}> $pools
+     * @return list<array{open: int, idle: int, waiting: int, max: int}>
+     */
+    protected function madeWith(int $max, array $pools): array
+    {
+        return array_values(array_filter($pools, static fn (array $pool): bool => $pool['max'] === $max));
+    }
+
     protected static function freePort(): int
     {
         $s = stream_socket_server('tcp://127.0.0.1:0');
