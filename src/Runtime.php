@@ -22,8 +22,10 @@ use Illuminate\Http\Request as LaravelRequest;
 use Laravel\Octane\Events\RequestHandled;
 use Laravel\Octane\Events\RequestReceived;
 use Laravel\Octane\Events\RequestTerminated;
+use ReflectionFunction;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
 /**
@@ -165,6 +167,9 @@ final class Runtime
      */
     private static function send(Context $client, LaravelRequest $request, SymfonyResponse $response): Response
     {
+        if ($response instanceof StreamedResponse) {
+            self::runGenerator($response);
+        }
         try {
             return $client->run(static fn (): Response => Adapter::fromSymfony($response, $request));
         } catch (Canceled $e) {
@@ -173,6 +178,26 @@ final class Runtime
             }
             return new Response($response->getStatusCode());
         }
+    }
+
+    /**
+     * Under Octane's flag, which boot() sets, Laravel leaves a stream whose callback is a generator
+     * (`response()->stream(fn () => yield ...)`) to the server, as Octane's servers take it: the
+     * callback is called for its pieces, and each is sent when it is yielded. Symfony would call it
+     * and send nothing.
+     */
+    private static function runGenerator(StreamedResponse $response): void
+    {
+        $pieces = $response->getCallback();
+        if ($pieces === null || !(new ReflectionFunction($pieces))->isGenerator()) {
+            return;
+        }
+        $response->setCallback(static function () use ($pieces): void {
+            foreach ($pieces() as $piece) {
+                echo $piece;
+                flush();
+            }
+        });
     }
 
     /**

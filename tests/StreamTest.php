@@ -23,6 +23,14 @@ final class StreamTest extends ServerCase
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
     }
 
+    public function testAStreamOfAGeneratorSendsWhatItYields(): void
+    {
+        $this->start();
+        [$early, $body] = $this->timed('/cairo-test/stream/generator');
+        self::assertSame("part 1\npart 2 for nobody\n", $body);
+        self::assertLessThan(0.25, $early, 'the first part waited for the second');
+    }
+
     public function testAFileIsSentWholeAndInRanges(): void
     {
         $this->start();
