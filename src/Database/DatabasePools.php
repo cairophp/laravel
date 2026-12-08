@@ -9,6 +9,7 @@ use Cairo\Pool;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
+use PDO;
 
 /**
  * Database connections through pools, as Go's database/sql has them: the
@@ -31,6 +32,7 @@ final class DatabasePools
         'mariadb' => PooledMariaDbConnection::class,
         'pgsql' => PooledPostgresConnection::class,
         'sqlsrv' => PooledSqlServerConnection::class,
+        'sqlite' => PooledSQLiteConnection::class,
     ];
 
     /**
@@ -45,8 +47,8 @@ final class DatabasePools
         foreach (self::CONNECTIONS as $driver => $class) {
             Connection::resolverFor($driver, static function ($pdo, $database, $prefix, $config) use ($class) {
                 $connection = new $class($pdo, $database, $prefix, $config);
-                if (!$pdo instanceof Closure || ($config['pool'] ?? []) === false) {
-                    return $connection;   // a PDO that is there already, or the app said no
+                if (!$pdo instanceof Closure || ($config['pool'] ?? []) === false || self::inMemory($config)) {
+                    return $connection;   // a PDO that is there already, the app said no, or a database that is one connection's own
                 }
                 $pool = self::of($config, $pdo);
                 return $pool === null ? $connection : $connection->takeFrom($pool, self::perStatement($config));
@@ -66,7 +68,37 @@ final class DatabasePools
         $settings = ((array) ($config['pool'] ?? [])) + self::defaults();
         // By what is connected to, not by name: an app may point a name at another database (a tenant's).
         unset($config['pool'], $config['name'], $settings['hold']);
-        return Pools::of($config, $settings, $connect);
+        return Pools::of($config, $settings, $connect, self::reset($config));
+    }
+
+    /**
+     * An in-memory SQLite database lives in its connection: each one a pool opened
+     * would be a database of its own. By the rule of Laravel's SQLiteConnector, which
+     * takes every `file:` name for one.
+     *
+     * @param array<string, mixed> $config
+     */
+    private static function inMemory(array $config): bool
+    {
+        $path = (string) ($config['database'] ?? '');
+        return ($config['driver'] ?? '') === 'sqlite' && ($path === ':memory:' || str_starts_with($path, 'file:')
+            || str_contains($path, '?mode=memory') || str_contains($path, '&mode=memory'));
+    }
+
+    /**
+     * What a connection gets before its next request: for SQLite, whose settings are
+     * its connection's, those of the config again.
+     *
+     * @param array<string, mixed> $config
+     * @return (Closure(PDO): void)|null
+     */
+    private static function reset(array $config): ?Closure
+    {
+        if (($config['driver'] ?? '') !== 'sqlite') {
+            return null;
+        }
+        $settings = new SQLiteSettings();
+        return static fn (PDO $pdo) => $settings->again($pdo, $config);
     }
 
     /** @param array<string, mixed> $config */
