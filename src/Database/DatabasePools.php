@@ -71,7 +71,7 @@ final class DatabasePools
         $settings = ((array) ($config['pool'] ?? [])) + self::ofAFile($config) + self::defaults();
         // By what is connected to, not by name: an app may point a name at another database (a tenant's).
         unset($config['pool'], $config['name'], $settings['hold']);
-        return Pools::of($config, $settings, $connect, self::reset($config));
+        return Pools::of($config, $settings, ...self::kept($config, $connect));
     }
 
     /**
@@ -104,19 +104,29 @@ final class DatabasePools
     }
 
     /**
-     * What a connection gets before its next request: for SQLite, whose settings are
-     * its connection's, those of the config again.
+     * How the pool opens a connection, and what one gets before its next request. A
+     * SQLite connection holds its settings and more (temporary tables, attached
+     * databases, SQL functions): it gets those of the config again, and one that a
+     * request left changed in any other way is refused, so the pool closes it.
      *
      * @param array<string, mixed> $config
-     * @return (Closure(PDO): void)|null
+     * @param Closure(): PDO $connect
+     * @return array{Closure(): PDO, (Closure(PDO): void)|null}
      */
-    private static function reset(array $config): ?Closure
+    private static function kept(array $config, Closure $connect): array
     {
         if (($config['driver'] ?? '') !== 'sqlite') {
-            return null;
+            return [$connect, null];
         }
         $settings = new SQLiteSettings();
-        return static fn (PDO $pdo) => $settings->again($pdo, $config);
+        $leftovers = new SQLiteLeftovers();
+        return [
+            static fn (): PDO => $leftovers->opened($connect()),
+            static function (PDO $pdo) use ($settings, $leftovers, $config): void {
+                $settings->again($pdo, $config);
+                $leftovers->refuse($pdo);
+            },
+        ];
     }
 
     /** @param array<string, mixed> $config */

@@ -14,9 +14,28 @@ use PDO;
  * request changed on it (Schema::disableForeignKeyConstraints()) would be
  * the next one's. Laravel's own methods, so a request starts with what a
  * new connection would have.
+ *
+ * It is the app's connector for SQLite too (Pools::install()), for the one
+ * thing it does differently: the PDO it makes is a SQLitePdo.
  */
 final class SQLiteSettings extends SQLiteConnector
 {
+    /**
+     * @param string $dsn
+     * @param string|null $username
+     * @param string|null $password
+     * @param array<int, mixed> $options
+     * @return PDO
+     */
+    protected function createPdoConnection($dsn, $username, #[\SensitiveParameter] $password, $options)
+    {
+        // PHP's own Pdo\Sqlite: the class of that name that Symfony's polyfill gives an older PHP adds
+        // a function through PDO's older method, which a class that extends it cannot stand in front of.
+        return PHP_VERSION_ID < 80400
+            ? parent::createPdoConnection($dsn, $username, $password, $options)
+            : new SQLitePdo($dsn, $username, $password, $options);
+    }
+
     /** @param array<string, mixed> $config of the connection, from config/database.php */
     public function again(PDO $pdo, array $config): void
     {

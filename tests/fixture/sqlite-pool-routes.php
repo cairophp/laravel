@@ -41,3 +41,51 @@ Route::get('/cairo-test/sqlite-tasks/{ms}', static function (int $ms) {
     usleep($ms * 1000);
     return ['mine' => $mine, 'tasks' => $tasks];
 });
+
+// A request that leaves something on its connection, and what a request finds on its own.
+Route::get('/cairo-test/sqlite-leave/{what}', static function (string $what) {
+    $db = DB::connection();
+    $pdo = $db->getPdo();
+    match ($what) {
+        'temp' => $db->unprepared('create temp table left_behind (n integer); insert into left_behind values (7)'),
+        'attached' => $db->unprepared("attach database ':memory:' as left_behind"),
+        'function' => method_exists($pdo, 'createFunction')
+            ? $pdo->createFunction('left_behind', static fn () => 7)
+            : $pdo->sqliteCreateFunction('left_behind', static fn () => 7),
+        'old-function' => $pdo->sqliteCreateFunction('left_behind', static fn () => 7),
+        'aggregate' => method_exists($pdo, 'createAggregate')
+            ? $pdo->createAggregate('left_behind', static fn () => 7, static fn () => 7)
+            : $pdo->sqliteCreateAggregate('left_behind', static fn () => 7, static fn () => 7),
+        'collation' => method_exists($pdo, 'createCollation')
+            ? $pdo->createCollation('left_behind', strcmp(...))
+            : $pdo->sqliteCreateCollation('left_behind', strcmp(...)),
+        'setting' => $db->unprepared('pragma reverse_unordered_selects = 1'),
+        'attribute' => $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT),
+    };
+    return ['left' => $what];
+});
+Route::get('/cairo-test/sqlite-found', static function () {
+    $db = DB::connection();
+    $pdo = $db->getPdo();
+    $errors = $pdo->getAttribute(PDO::ATTR_ERRMODE);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $function = null;
+    try {
+        $function = $db->scalar('select left_behind()');
+    } catch (Illuminate\Database\QueryException) {
+    }
+    // The thread's, whichever request asks: has a request before this one had this connection?
+    $seen = $GLOBALS['cairo_test_sqlite_seen'] ??= new WeakMap();
+    $reused = isset($seen[$pdo]);
+    $seen[$pdo] = true;
+    return [
+        'reused' => $reused,
+        'temp' => $db->scalar('select count(*) from sqlite_temp_master'),
+        'attached' => array_values(array_diff(array_column($db->select('pragma database_list'), 'name'), ['main', 'temp'])),
+        'function' => $function,
+        'collations' => count($db->select('pragma collation_list')),
+        'setting' => $db->scalar('pragma reverse_unordered_selects'),
+        'errors' => $errors,
+        'pools' => array_values(Pools::stats()),
+    ];
+});

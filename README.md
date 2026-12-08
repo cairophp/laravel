@@ -195,11 +195,19 @@ Laravel asks a connection for its class in the cache, the queue and the rate lim
 SQLite's settings are its connection's, so a pooled SQLite connection gets those of its config
 again before the next request has it (foreign keys, busy timeout, journal mode, synchronous, the
 `pragmas`: what Laravel's connector sets on a new one): a request that turned its foreign keys
-off leaves them off for nobody. On the other drivers what a request sets on its connection
-(`SET ...`) stays on it, as with any pool. A file has no limit of connections to keep, and a
-request keeps its SQLite connection until it ends, so `--pool-max` does not count for it: no
-request and no task waits for one (a thread keeps up to 1024, or the `max` of the connection's
-own `pool` entry).
+off leaves them off for nobody. A SQLite connection holds more than those: temporary tables,
+attached databases, the SQL functions and collations that PHP code added, the settings the
+config does not name (`query_only`), PDO's attributes. A connection that a request left changed
+in any of them is not given to the next request: it is closed, with a line in the log that names
+what was left, and the next request opens a new one, as every request did before there was a
+pool. So an app that adds a function or leaves a temporary table in every request gets nothing
+from the pool, and `'pool' => false` on that connection says so without the log lines. Looking
+at a connection costs about 0.1 ms of a request that used it, and about 0.5 ms on PHP 8.3, where
+SQLite has to be asked for the list of all its functions. On the
+other drivers what a request sets on its connection (`SET ...`) stays on it, as with any pool.
+A file has no limit of connections to keep, and a request keeps its SQLite connection until it
+ends, so `--pool-max` does not count for it: no request and no task waits for one (a thread
+keeps up to 1024, or the `max` of the connection's own `pool` entry).
 
 What is not pooled, and stays as Laravel has it: an in-memory SQLite database and one named by
 a `file:` URI (each connection of a pool would be a database of its own), a connection that was
