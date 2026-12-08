@@ -182,6 +182,7 @@ A connection in `config/database.php`, of a database or of Redis, takes a `pool`
         'lifetime' => 1800,   // seconds before a connection is retired (0: never)
         'idle_time' => 300,   // seconds unused before it is retired (0: never)
         'hold' => 'request',  // or 'statement'; databases only
+        'reset' => false,     // true: what a request left on a connection reaches no other (SQLite)
     ],
 ],
 'reports' => ['driver' => 'pgsql', /* ... */ 'pool' => false],   // this one stays Laravel's own
@@ -195,11 +196,24 @@ Laravel asks a connection for its class in the cache, the queue and the rate lim
 SQLite's settings are its connection's, so a pooled SQLite connection gets those of its config
 again before the next request has it (foreign keys, busy timeout, journal mode, synchronous, the
 `pragmas`: what Laravel's connector sets on a new one): a request that turned its foreign keys
-off leaves them off for nobody. On the other drivers what a request sets on its connection
-(`SET ...`) stays on it, as with any pool. A file has no limit of connections to keep, and a
-request keeps its SQLite connection until it ends, so `--pool-max` does not count for it: no
-request and no task waits for one (a thread keeps up to 1024, or the `max` of the connection's
-own `pool` entry).
+off leaves them off for nobody.
+
+A connection holds more than its settings, and by default all of it stays on the connection for
+the request that has it next, as with any pool (Go's `database/sql`, HikariCP, Octane on any
+server): on SQLite temporary tables, attached databases, the SQL functions and collations that
+PHP code added, the settings the config does not name (`query_only`) and PDO's attributes, on the
+other drivers what a request sets (`SET ...`). An app whose requests must not see each other's
+(one tenant's temporary table, a function that reads one request's data) names `'reset' => true`
+in the `pool` entry of its SQLite connection. A connection that a request left changed in any of
+those is then not given to the next request: it is closed, with a line in the log that names
+what was left, and the next request opens a new one, as every request did before there was a
+pool. So an app that adds a function or leaves a temporary table in every request gets nothing
+from such a pool, and `'pool' => false` on that connection says so without the log lines.
+Looking at a connection costs about 0.1 ms of a request that used it, and about 0.5 ms on
+PHP 8.3, where SQLite has to be asked for the list of all its functions.
+A file has no limit of connections to keep, and a request keeps its SQLite connection until it
+ends, so `--pool-max` does not count for it: no request and no task waits for one (a thread
+keeps up to 1024, or the `max` of the connection's own `pool` entry).
 
 What is not pooled, and stays as Laravel has it: an in-memory SQLite database and one named by
 a `file:` URI (each connection of a pool would be a database of its own), a connection that was
@@ -360,7 +374,8 @@ newest Laravel.
 `tests/SqlitePoolTest.php` checks the pool of the SQLite database that a new Laravel app has:
 two requests in turn have one connection, a request starts with the settings of the config
 whatever the one before set, eight requests and their tasks at once wait for no connection
-under `--pool-max=2`, and an in-memory database keeps its one connection.
+under `--pool-max=2`, an in-memory database keeps its one connection, and with `'reset' => true`
+a connection that a request left changed is closed.
 
 `tests/PoolTest.php` and `tests/RedisPoolTest.php` check the connection pools against a real
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs

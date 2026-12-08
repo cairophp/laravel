@@ -73,6 +73,8 @@ final class Pools
     public static function install(Application $laravel, string $hold, int $max): void
     {
         Database\DatabasePools::install(['hold' => $hold, 'max' => $max]);
+        // Laravel's own connector, whose PDO says what a request added to it. Not over a connector the app named.
+        $laravel->bindIf('db.connector.sqlite', static fn () => new Database\SQLiteSettings());
         $pooled = static function (RedisManager $redis) use ($max): void {
             $redis->extend('predis', static fn () => new Redis\PooledPredisConnector(new PredisConnector(), ['max' => $max]));
         };

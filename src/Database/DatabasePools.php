@@ -21,9 +21,10 @@ use PDO;
  * takes a 'pool' entry: false to keep it out, or an array of
  * max (connections a thread opens), wait (seconds a request waits for a
  * free one before it fails; none: until its deadline), lifetime and
- * idle_time (seconds before a connection is retired), and hold
+ * idle_time (seconds before a connection is retired), hold
  * ('request': a request keeps its connection until it ends; 'statement':
- * it goes back after each statement outside a transaction).
+ * it goes back after each statement outside a transaction), and reset
+ * (true: nothing that a request left on a connection reaches the next one).
  */
 final class DatabasePools
 {
@@ -41,7 +42,7 @@ final class DatabasePools
     /**
      * Has the connections that the app makes from now on take from pools.
      *
-     * @param array{max?: int, wait?: ?float, lifetime?: float, idle_time?: float, hold?: string} $defaults
+     * @param array{max?: int, wait?: ?float, lifetime?: float, idle_time?: float, hold?: string, reset?: bool} $defaults
      *        for the connections whose config says nothing else
      */
     public static function install(array $defaults = []): void
@@ -71,7 +72,7 @@ final class DatabasePools
         $settings = ((array) ($config['pool'] ?? [])) + self::ofAFile($config) + self::defaults();
         // By what is connected to, not by name: an app may point a name at another database (a tenant's).
         unset($config['pool'], $config['name'], $settings['hold']);
-        return Pools::of($config, $settings, $connect, self::reset($config));
+        return Pools::of($config, $settings, ...self::kept($config, $connect, ($settings['reset'] ?? false) === true));
     }
 
     /**
@@ -104,19 +105,34 @@ final class DatabasePools
     }
 
     /**
-     * What a connection gets before its next request: for SQLite, whose settings are
-     * its connection's, those of the config again.
+     * How the pool opens a connection, and what one gets before its next request. A
+     * SQLite connection holds its settings, so it gets those of the config again. A
+     * connection holds more than those (SQLite: temporary tables, attached databases,
+     * SQL functions), which stays on it, as with any pool, unless the app asked for
+     * a reset ($asNew): a SQLite connection that a request left changed in any other
+     * way is then refused, so the pool closes it.
      *
      * @param array<string, mixed> $config
-     * @return (Closure(PDO): void)|null
+     * @param Closure(): PDO $connect
+     * @return array{Closure(): PDO, (Closure(PDO): void)|null}
      */
-    private static function reset(array $config): ?Closure
+    private static function kept(array $config, Closure $connect, bool $asNew): array
     {
         if (($config['driver'] ?? '') !== 'sqlite') {
-            return null;
+            return [$connect, null];
         }
         $settings = new SQLiteSettings();
-        return static fn (PDO $pdo) => $settings->again($pdo, $config);
+        if (!$asNew) {
+            return [$connect, static fn (PDO $pdo) => $settings->again($pdo, $config)];
+        }
+        $leftovers = new SQLiteLeftovers();
+        return [
+            static fn (): PDO => $leftovers->opened($connect()),
+            static function (PDO $pdo) use ($settings, $leftovers, $config): void {
+                $settings->again($pdo, $config);
+                $leftovers->refuse($pdo);
+            },
+        ];
     }
 
     /** @param array<string, mixed> $config */
