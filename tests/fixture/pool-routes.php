@@ -98,3 +98,12 @@ Route::get('/cairo-test/pool/concurrency', function () use ($db, $on) {
     $ids = \Illuminate\Support\Facades\Concurrency::run([$task, $task, $task]);
     return ['mine' => $mine, 'tasks' => $ids, 'ms' => (int) ((microtime(true) - $start) * 1000), 'still' => $on()];
 });
+
+// A request that has its connection, runs two tasks that query, and pauses.
+Route::get('/cairo-test/pool/tasks/{ms}', function (int $ms) use ($db, $on) {
+    $start = microtime(true);
+    $mine = $on();
+    $tasks = \Illuminate\Support\Facades\Concurrency::run([$on, $on]);
+    usleep($ms * 1000);
+    return ['mine' => $mine, 'tasks' => $tasks, 'ms' => (int) ((microtime(true) - $start) * 1000)];
+});

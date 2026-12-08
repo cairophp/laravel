@@ -85,7 +85,8 @@ final class Settings
             inFlight: $inFlight,
             maxRequests: max(0, (int) ($config['max_requests'] ?? 500)),
             pool: (string) ($config['pool'] ?? 'request'),
-            poolMax: max(1, (int) (($config['pool_max'] ?? null) ?: $inFlight)),
+            // Twice the requests: each may keep a connection, and their tasks need some that no request has.
+            poolMax: max(1, (int) (($config['pool_max'] ?? null) ?: 2 * $inFlight)),
             leaks: filter_var($config['leaks'] ?? false, FILTER_VALIDATE_BOOL),
             warm: array_values(is_string($warm) ? array_filter(explode(',', $warm), 'strlen') : (array) $warm),
             timeout: (float) ($config['timeout'] ?? 30),
