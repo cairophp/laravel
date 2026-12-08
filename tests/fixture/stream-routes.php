@@ -17,6 +17,13 @@ Route::get('/cairo-test/events', fn () => response()->eventStream(function () {
     usleep(300_000);
     yield 'two';
 }));
+// A stream whose callback is a generator: Laravel leaves it to the server to run when it is
+// served through Octane's flag, which the runtime sets.
+Route::get('/cairo-test/stream/generator', fn () => response()->stream(function () {
+    yield "part 1\n";
+    usleep(300_000);
+    yield 'part 2 for ' . (auth()->id() ?? 'nobody') . "\n";
+}, 200, ['Content-Type' => 'text/plain']));
 Route::get('/cairo-test/download', fn () => response()->download(base_path('composer.json')));
 
 // A stream whose client may leave in the middle: what it reached is noted.

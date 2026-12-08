@@ -320,9 +320,9 @@ booted before the first request, and that every request starts with what a warm 
 `tests/DeadlineTest.php` checks that a request past its timeout is answered 504 and stopped,
 waiting or not, that the request beside it and the one after it are untouched, that its
 transaction is rolled back, and that a request whose client left runs to its end.
-`tests/StreamTest.php` checks that a streamed response, an event stream and a download reach
-their client while they are made, eight at once on one thread, and that a stream stops when its
-client leaves.
+`tests/StreamTest.php` checks that a streamed response, one whose callback is a generator, an
+event stream and a download reach their client while they are made, eight at once on one
+thread, and that a stream stops when its client leaves.
 `tests/OctaneEventsTest.php` checks that listeners on Laravel Octane's events are called for
 each of the requests at once, in an app without Laravel Octane.
 `tests/CommandsTest.php` installs, serves, asks for the status, reloads (a new
