@@ -182,7 +182,7 @@ A connection in `config/database.php`, of a database or of Redis, takes a `pool`
         'lifetime' => 1800,   // seconds before a connection is retired (0: never)
         'idle_time' => 300,   // seconds unused before it is retired (0: never)
         'hold' => 'request',  // or 'statement'; databases only
-        'reset' => false,     // true: what a request left on a connection reaches no other (SQLite)
+        'reset' => false,     // true: what a request left on a connection reaches no other (SQLite, PostgreSQL)
     ],
 ],
 'reports' => ['driver' => 'pgsql', /* ... */ 'pool' => false],   // this one stays Laravel's own
@@ -211,6 +211,17 @@ pool. So an app that adds a function or leaves a temporary table in every reques
 from such a pool, and `'pool' => false` on that connection says so without the log lines.
 Looking at a connection costs about 0.1 ms of a request that used it, and about 0.5 ms on
 PHP 8.3, where SQLite has to be asked for the list of all its functions.
+
+On a PostgreSQL connection `'reset' => true` has the server make the session as new before the
+next request has it: `DISCARD ALL`, PostgreSQL's own statement for that and the one PgBouncer
+runs between two clients, which drops what was set (`SET`, a role), the temporary tables, the
+prepared statements and the advisory locks. Then the settings that Laravel's connector sets on a
+new connection are set again (the config's `search_path`, `timezone`, `isolation_level`,
+`synchronous_commit`). That is two round trips to the server for each request that used the
+connection, which measured 6 to 9% fewer requests a second on pages of one to three queries.
+It is for `hold: request`: under `hold: statement` a connection goes back after each statement,
+and each one would pay for it. MySQL, MariaDB and SQL Server have no such option yet: no SQL
+statement of theirs clears a session.
 A file has no limit of connections to keep, and a request keeps its SQLite connection until it
 ends, so `--pool-max` does not count for it: no request and no task waits for one (a thread
 keeps up to 1024, or the `max` of the connection's own `pool` entry).
@@ -368,7 +379,7 @@ CAIRO_LARAVEL_TEST_APP=/tmp/app CAIRO_BINARY=/path/to/cairo vendor/bin/phpunit
 ```
 
 Without the two variables the tests skip. CI runs them all, none skipped, with the binary of a
-Cairo release for each PHP it is released for, a MariaDB and a Redis, and once a week against the
+Cairo release for each PHP it is released for, a MariaDB, a PostgreSQL and a Redis, and once a week against the
 newest Laravel.
 
 `tests/SqlitePoolTest.php` checks the pool of the SQLite database that a new Laravel app has:
@@ -376,6 +387,11 @@ two requests in turn have one connection, a request starts with the settings of 
 whatever the one before set, eight requests and their tasks at once wait for no connection
 under `--pool-max=2`, an in-memory database keeps its one connection, and with `'reset' => true`
 a connection that a request left changed is closed.
+
+`tests/PostgresResetTest.php` checks `'reset' => true` against a real PostgreSQL database
+(`CAIRO_LARAVEL_TEST_PGSQL_DATABASE`, with `_HOST`, `_PORT`, `_USERNAME` and `_PASSWORD`): a
+setting, a temporary table and an advisory lock that a request left are gone for the next one,
+and without the option they are still there.
 
 `tests/PoolTest.php` and `tests/RedisPoolTest.php` check the connection pools against a real
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
