@@ -77,7 +77,7 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
 | `timeout` | `--timeout` | 30 | The seconds a request may take, see [Deadlines](#deadlines) |
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
-| `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server (not to a SQLite file) |
+| `pool_max` | `--pool-max` | twice `in_flight` | The most connections a thread opens to one server (not to a SQLite file) |
 | `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
 | `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
 | | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
@@ -161,6 +161,15 @@ When every connection of a pool is out, a request waits for one, and only its fi
 transaction that a request left open is rolled back when its connection goes back. A request
 that ends between `MULTI` and `EXEC` has its client closed.
 
+A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
+names a number, and opens one only when every open one is in use: an app whose requests each
+use one connection opens `in_flight` of them. The rest is for the tasks of `Concurrency::run()`,
+which each take a connection of their own while their request keeps its: in a pool of
+`in_flight` connections, the tasks of requests that each had one waited for a connection that
+only the end of a request gives back, and the requests waited for their tasks, until the
+deadline. Keep `--pool-max` above `in_flight` where requests run tasks that query, or use
+`--pool=statement`, which gives a connection back after each statement.
+
 A connection in `config/database.php`, of a database or of Redis, takes a `pool` entry:
 
 ```php
@@ -168,7 +177,7 @@ A connection in `config/database.php`, of a database or of Redis, takes a `pool`
     'driver' => 'mysql',
     // ...
     'pool' => [
-        'max' => 16,          // connections a thread opens (--pool-max, or the concurrency)
+        'max' => 16,          // the most connections a thread opens (--pool-max, or twice in_flight)
         'wait' => 2.0,        // seconds a request waits for a free one before it fails (none: until its deadline)
         'lifetime' => 1800,   // seconds before a connection is retired (0: never)
         'idle_time' => 300,   // seconds unused before it is retired (0: never)

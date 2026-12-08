@@ -41,7 +41,8 @@ return [
      |   "statement"  the connection goes back after each statement, as in Go
      |                (a transaction keeps its connection until it ends),
      |   "off"        every world has connections of its own.
-     | pool_max: the connections a thread opens to one server (null: in_flight);
+     | pool_max: the connections a thread opens to one server at most (null: twice
+     | in_flight, one for each request and as many again for their tasks);
      | a SQLite file is no server, and its connections are not counted against it.
      */
     'pool' => env('CAIRO_POOL', 'request'),

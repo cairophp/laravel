@@ -90,6 +90,27 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(4);
     }
 
+    public function testTheTasksOfRequestsThatEachKeepAConnectionGetTheirs(): void
+    {
+        if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
+            self::markTestSkipped('set CAIRO_LARAVEL_TEST_DB_DATABASE (a MySQL, MariaDB or PostgreSQL database)');
+        }
+        // As many requests as the thread takes, with the pool it has when nobody names a number.
+        $this->start('--in-flight=8', '--pool=request');
+        $start = microtime(true);
+        $answers = $this->all(array_fill(0, 8, '/cairo-test/pool/tasks/100'));
+        $took = microtime(true) - $start;
+        $connections = [];
+        foreach ($answers as $answer) {
+            self::assertCount(2, $answer['tasks']);
+            array_push($connections, $answer['mine'], ...$answer['tasks']);
+        }
+        // Each request has its connection for all of its 100 ms, so its tasks ran on others.
+        self::assertGreaterThan(8, count(array_unique($connections)));
+        self::assertLessThan(5.0, $took, sprintf('took %.2fs: tasks waited for the connections of requests that waited for them', $took));
+        $this->assertAllBack(16);
+    }
+
     private function serve(string $hold, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
