@@ -110,7 +110,8 @@ final class DatabasePools
      * connection holds more than those (SQLite: temporary tables, attached databases,
      * SQL functions), which stays on it, as with any pool, unless the app asked for
      * a reset ($asNew): a SQLite connection that a request left changed in any other
-     * way is then refused, so the pool closes it.
+     * way is then refused, so the pool closes it, and a PostgreSQL connection is made
+     * as new by the server.
      *
      * @param array<string, mixed> $config
      * @param Closure(): PDO $connect
@@ -118,6 +119,10 @@ final class DatabasePools
      */
     private static function kept(array $config, Closure $connect, bool $asNew): array
     {
+        if (($config['driver'] ?? '') === 'pgsql' && $asNew) {
+            $asNew = new PostgresSettings();
+            return [$connect, static fn (PDO $pdo) => $asNew->asNew($pdo, $config)];
+        }
         if (($config['driver'] ?? '') !== 'sqlite') {
             return [$connect, null];
         }
