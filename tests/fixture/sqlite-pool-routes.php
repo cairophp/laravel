@@ -7,6 +7,11 @@ use Cairo\Laravel\Pools;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
+// The `pool` entry a test asks for on that connection ('reset' => true).
+if (getenv('CAIRO_LARAVEL_TEST_SQLITE_POOL')) {
+    config(['database.connections.sqlite.pool' => json_decode(getenv('CAIRO_LARAVEL_TEST_SQLITE_POOL'), true)]);
+}
+
 Route::get('/cairo-test/sqlite-pool', static fn () => [
     'connection' => get_class(DB::connection()),
     'driver' => DB::connection()->getDriverName(),
