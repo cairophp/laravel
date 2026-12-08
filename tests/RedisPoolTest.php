@@ -95,7 +95,7 @@ final class RedisPoolTest extends ServerCase
     /** No request holds a client any more, and the pool never opened more than $max. */
     private function assertAllBack(int $max): void
     {
-        $pools = $this->json('/cairo-test/redis/stats');
+        $pools = $this->madeWith($max, $this->json('/cairo-test/redis/stats'));
         self::assertNotEmpty($pools, 'the client came from no pool');
         foreach ($pools as $pool) {
             self::assertLessThanOrEqual($max, $pool['open']);

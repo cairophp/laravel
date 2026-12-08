@@ -30,3 +30,14 @@ Route::get('/cairo-test/sqlite-keys/off', static function () {
     return ['keys' => DB::connection()->scalar('pragma foreign_keys')];
 });
 Route::get('/cairo-test/sqlite-keys', static fn () => ['keys' => DB::connection()->scalar('pragma foreign_keys')]);
+
+// A request that has its connection, two tasks that query beside it, and a pause.
+Route::get('/cairo-test/sqlite-tasks/{ms}', static function (int $ms) {
+    $mine = DB::connection()->scalar('select 1');
+    $tasks = Illuminate\Support\Facades\Concurrency::run([
+        static fn () => DB::connection()->scalar('select 2'),
+        static fn () => DB::connection()->scalar('select 3'),
+    ]);
+    usleep($ms * 1000);
+    return ['mine' => $mine, 'tasks' => $tasks];
+});

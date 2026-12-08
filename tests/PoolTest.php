@@ -114,7 +114,7 @@ final class PoolTest extends ServerCase
     private function assertAllBack(int $max): void
     {
         // The request that asks holds one itself where a request keeps its connection.
-        $pools = $this->json('/cairo-test/pool/stats');
+        $pools = $this->madeWith($max, $this->json('/cairo-test/pool/stats'));
         self::assertNotEmpty($pools, 'the connection came from no pool');
         foreach ($pools as $pool) {
             self::assertLessThanOrEqual($max, $pool['open']);

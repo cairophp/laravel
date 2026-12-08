@@ -40,6 +40,23 @@ final class SqlitePoolTest extends ServerCase
         self::assertSame(1, array_values($this->json('/cairo-test/sqlite-pool')['pools'])[0]['open']);
     }
 
+    public function testNoRequestAndNoTaskWaitsForASqliteConnection(): void
+    {
+        // Fewer connections than requests is for a database server: a file has no such limit.
+        $this->start('--pool-max=2');
+        if ($this->json('/cairo-test/sqlite-pool')['driver'] !== 'sqlite') {
+            self::markTestSkipped('the test app is not on SQLite');
+        }
+        $start = microtime(true);
+        $answers = $this->atOnce(array_fill(0, 8, '/cairo-test/sqlite-tasks/300'));
+        $took = microtime(true) - $start;
+        foreach ($answers as $answer) {
+            self::assertSame(['mine' => 1, 'tasks' => [2, 3]], json_decode($answer, true));
+        }
+        // 8 requests that each keep a connection for 300 ms, and their 16 tasks one each.
+        self::assertLessThan(0.9, $took, sprintf('took %.2fs: requests or their tasks waited for a connection', $took));
+    }
+
     public function testAnInMemoryDatabaseKeepsItsOneConnection(): void
     {
         $this->start();

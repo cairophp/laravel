@@ -35,6 +35,9 @@ final class DatabasePools
         'sqlite' => PooledSQLiteConnection::class,
     ];
 
+    /** The connections a thread keeps to one SQLite file, unless its config names a number. */
+    private const FILE_MAX = 1024;
+
     /**
      * Has the connections that the app makes from now on take from pools.
      *
@@ -65,7 +68,7 @@ final class DatabasePools
      */
     public static function of(array $config, Closure $connect): ?Pool
     {
-        $settings = ((array) ($config['pool'] ?? [])) + self::defaults();
+        $settings = ((array) ($config['pool'] ?? [])) + self::ofAFile($config) + self::defaults();
         // By what is connected to, not by name: an app may point a name at another database (a tenant's).
         unset($config['pool'], $config['name'], $settings['hold']);
         return Pools::of($config, $settings, $connect, self::reset($config));
@@ -83,6 +86,21 @@ final class DatabasePools
         $path = (string) ($config['database'] ?? '');
         return ($config['driver'] ?? '') === 'sqlite' && ($path === ':memory:' || str_starts_with($path, 'file:')
             || str_contains($path, '?mode=memory') || str_contains($path, '&mode=memory'));
+    }
+
+    /**
+     * A SQLite file has no limit of connections for a pool to keep, and a request keeps
+     * its connection until it ends (Laravel asks it for the id of the row it inserted):
+     * with as few as a database server gets, the tasks of requests that each have one
+     * would wait for each other. The pool only keeps the file open, so its limit is one
+     * that the requests of a thread and their tasks do not reach.
+     *
+     * @param array<string, mixed> $config
+     * @return array{max?: int}
+     */
+    private static function ofAFile(array $config): array
+    {
+        return ($config['driver'] ?? '') === 'sqlite' ? ['max' => self::FILE_MAX] : [];
     }
 
     /**

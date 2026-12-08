@@ -77,7 +77,7 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
 | `timeout` | `--timeout` | 30 | The seconds a request may take, see [Deadlines](#deadlines) |
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
-| `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server |
+| `pool_max` | `--pool-max` | `in_flight` | The connections a thread opens to one server (not to a SQLite file) |
 | `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
 | `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
 | | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
@@ -187,7 +187,10 @@ SQLite's settings are its connection's, so a pooled SQLite connection gets those
 again before the next request has it (foreign keys, busy timeout, journal mode, synchronous, the
 `pragmas`: what Laravel's connector sets on a new one): a request that turned its foreign keys
 off leaves them off for nobody. On the other drivers what a request sets on its connection
-(`SET ...`) stays on it, as with any pool.
+(`SET ...`) stays on it, as with any pool. A file has no limit of connections to keep, and a
+request keeps its SQLite connection until it ends, so `--pool-max` does not count for it: no
+request and no task waits for one (a thread keeps up to 1024, or the `max` of the connection's
+own `pool` entry).
 
 What is not pooled, and stays as Laravel has it: an in-memory SQLite database and one named by
 a `file:` URI (each connection of a pool would be a database of its own), a connection that was
@@ -347,7 +350,8 @@ newest Laravel.
 
 `tests/SqlitePoolTest.php` checks the pool of the SQLite database that a new Laravel app has:
 two requests in turn have one connection, a request starts with the settings of the config
-whatever the one before set, and an in-memory database keeps its one connection.
+whatever the one before set, eight requests and their tasks at once wait for no connection
+under `--pool-max=2`, and an in-memory database keeps its one connection.
 
 `tests/PoolTest.php` and `tests/RedisPoolTest.php` check the connection pools against a real
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
