@@ -39,13 +39,39 @@ final class Leaks
     /** @param list<object> $graph the booted app (ObjectGraph::of()) */
     public function __construct(array $graph)
     {
-        // Not Cairo's own objects (a pool): those are the thread's, and meant to be.
+        // Not Cairo's own objects (a pool): those are the thread's, and meant to be. Nor what
+        // one of them keeps in PHP's own collections (a pool notes in a WeakMap which request
+        // has which connection): that changes with every request, and is the pool's to change.
+        $cairos = static fn (object $object): bool => str_starts_with($object::class, 'Cairo\\') && !str_starts_with($object::class, 'Cairo\\Laravel\\');
+        $theirs = [];
+        foreach ($graph as $object) {
+            if (!$object instanceof Closure && $cairos($object)) {
+                self::collections((array) $object, $theirs, 2);
+            }
+        }
         $this->objects = array_values(array_filter($graph, static fn (object $object): bool => !$object instanceof Closure
-            && (!str_starts_with($object::class, 'Cairo\\') || str_starts_with($object::class, 'Cairo\\Laravel\\'))));
+            && !$cairos($object) && !isset($theirs[spl_object_id($object)])));
         foreach ($this->objects as $i => $object) {
             $this->prints[$i] = self::prints($object);
             foreach ((array) $object as $property => $value) {
                 $this->held($value, self::name($object, (string) $property), 2);
+            }
+        }
+    }
+
+    /**
+     * The objects of PHP's own classes in $values, through $arrays levels of arrays.
+     *
+     * @param array<array-key, mixed> $values
+     * @param array<int, true> $found by the id of an object
+     */
+    private static function collections(array $values, array &$found, int $arrays): void
+    {
+        foreach ($values as $value) {
+            if (is_object($value) && !$value instanceof Closure && (new \ReflectionClass($value))->isInternal()) {
+                $found[spl_object_id($value)] = true;
+            } elseif (is_array($value) && $arrays > 0) {
+                self::collections($value, $found, $arrays - 1);
             }
         }
     }
