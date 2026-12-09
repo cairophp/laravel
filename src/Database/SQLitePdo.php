@@ -16,29 +16,41 @@ namespace Cairo\Laravel\Database;
  */
 final class SQLitePdo extends \Pdo\Sqlite
 {
-    private bool $added = false;
+    /**
+     * The connections a function was added to. Not a property: a connection that the thread
+     * opened before its requests (a warm page that asks the database) is one of the app's objects,
+     * whose properties each world has for itself, and the pool, outside every world, would
+     * not see what a request noted. A static variable of a function is the thread's.
+     *
+     * @return \WeakMap<self, true>
+     */
+    private static function changed(): \WeakMap
+    {
+        static $changed;
+        return $changed ??= new \WeakMap();
+    }
 
     /** Has PHP code added a SQL function to this connection, or loaded an extension into it? */
     public function added(): bool
     {
-        return $this->added;
+        return isset(self::changed()[$this]);
     }
 
     public function createFunction(string $function_name, callable $callback, int $num_args = -1, int $flags = 0): bool
     {
-        $this->added = true;
+        self::changed()[$this] = true;
         return parent::createFunction($function_name, $callback, $num_args, $flags);
     }
 
     public function createAggregate(string $name, callable $step, callable $finalize, int $numArgs = -1): bool
     {
-        $this->added = true;
+        self::changed()[$this] = true;
         return parent::createAggregate($name, $step, $finalize, $numArgs);
     }
 
     public function loadExtension(string $name): void
     {
-        $this->added = true;
+        self::changed()[$this] = true;
         parent::loadExtension($name);
     }
 
