@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Route;
+use Illuminate\Routing\RouteAction;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Pluralizer;
 use ReflectionClass;
@@ -36,8 +40,9 @@ final class Warm
     /**
      * What needs no request: the services nearly every request asks for are
      * made, the Eloquent models of app/Models are booted, with the inflector
-     * that names their tables, and the object of the default database
-     * connection is made (it connects at its first query).
+     * that names their tables and what Eloquent remembers of a model's
+     * class, the object of the default database connection is made (it
+     * connects at its first query), and the routes are prepared.
      */
     public static function app(Application $app): void
     {
@@ -47,7 +52,7 @@ final class Warm
         Pluralizer::inflector();
         foreach (self::models($app) as $class) {
             try {
-                (new $class())->getTable();
+                self::model(new $class());
             } catch (Throwable) {
                 // A model that boot cannot make is booted by the first request that uses it.
             }
@@ -56,6 +61,73 @@ final class Warm
             $app->bound('db') && $app->make('db')->connection();
         } catch (Throwable) {
             // No usable default connection: an app without a database.
+        }
+        self::routes($app);
+    }
+
+    /**
+     * What Eloquent finds out about a model's class at first use and keeps in statics: its
+     * table, which of its methods are accessors and mutators, the types of its casts, its
+     * collection and builder classes, whether it soft deletes. Asked of an empty model, for the
+     * columns the class names itself. No query is sent and no accessor, mutator or scope of the
+     * app runs: those are a request's to run.
+     */
+    private static function model(Model $model): void
+    {
+        $model->getTable();
+        $model->getMutatedAttributes();
+        $castType = Closure::bind(fn (string $key): string => $this->getCastType($key), $model, $model::class);
+        $columns = [
+            $model->getKeyName(), ...array_keys($model->getCasts()), ...$model->getFillable(), ...$model->getHidden(),
+            ...$model->getVisible(), ...$model->getAppends(),
+            ...($model->usesTimestamps() ? [$model->getCreatedAtColumn(), $model->getUpdatedAtColumn()] : []),
+        ];
+        foreach (array_unique(array_filter($columns, 'is_string')) as $column) {
+            $model->hasGetMutator($column);
+            $model->hasSetMutator($column);
+            $model->hasAttributeGetMutator($column);
+            $model->hasAttributeSetMutator($column);
+            $model->hasCast($column) && $castType($column);
+        }
+        $model->newCollection();
+        $model->newModelQuery();
+        $model->getDates();
+        method_exists($model, 'isSoftDeletable') && $model::isSoftDeletable();   // not in every Laravel this package takes
+        method_exists($model, 'isPrunable') && $model::isPrunable();
+    }
+
+    /**
+     * What the router works out for a route when a request first meets it: the pattern its
+     * path is matched with, its middleware in the order they run, and the closure of a cached
+     * route, which Laravel builds from its text. Nothing of the app runs for it: no middleware
+     * is made, no closure is called, and a route whose controller is asked for its middleware
+     * as an object (getMiddleware()) is left to the request that makes the controller.
+     */
+    private static function routes(Application $app): void
+    {
+        try {
+            $router = $app->make('router');
+            foreach ($router->getRoutes()->getRoutes() as $route) {
+                try {
+                    Closure::bind(fn () => $this->compileRoute(), $route, Route::class)();
+                    $action = $route->getAction();
+                    if (RouteAction::containsSerializedClosure($action)) {
+                        // Twice: Laravel builds it from the text each time, and a distribution
+                        // that keeps the ones it met again (FastLara) keeps it from the second.
+                        unserialize($action['uses'])->getClosure();
+                        unserialize($action['uses'])->getClosure();
+                    }
+                    $controller = $route->getControllerClass();
+                    if ($controller !== null && !is_a($controller, HasMiddleware::class, true) && method_exists($controller, 'getMiddleware')) {
+                        continue;
+                    }
+                    $router->gatherRouteMiddleware($route);
+                } catch (Throwable) {
+                    // The first request to the route prepares it.
+                }
+            }
+        } catch (Throwable) {
+            // An app without HTTP routes.
         }
     }
 

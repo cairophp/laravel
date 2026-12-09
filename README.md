@@ -128,7 +128,12 @@ thread does them **once, before its requests**, and every world starts with them
 - Always: the services nearly every request asks the container for are made (auth, cache, the
   router, the session, views and so on), the Eloquent models of `app/Models` are booted, with
   the inflector, and the object of the default database connection is made (it connects at its
-  first query). No request is involved, so nothing of a request is left in the app.
+  first query). What Eloquent finds out about a model's class at first use is found out: which
+  of its methods are accessors and mutators, the types of its casts, its collection and builder
+  classes. And the routes are prepared: the pattern each path is matched with, each route's
+  middleware in the order they run, the closure of a cached route. No request is involved, no
+  query is sent and no code of the app runs for it (no accessor, no scope, no middleware, no
+  controller), so nothing of a request is left in the app.
 - With `warm` in `config/cairo.php` (or `--warm=/ --warm=/login`): each thread also requests
   those paths once, through the HTTP kernel, before it serves. Whatever a request builds on its
   way is then built. Afterwards the container holds what it held before (the instances the warm
