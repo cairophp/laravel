@@ -83,6 +83,11 @@ final class ServerTest extends ServerCase
         self::assertStringContainsString('one for all requests, and a request changed it: what the ArrayObject in Illuminate\\Foundation\\Application::$instances holds', $log);
         self::assertStringContainsString('one for all requests, and a request changed it: stdClass::$added, a property that was added to the object', $log);
         self::assertStringNotContainsString('the booted app changed outside every world', $log);
+        // Only those two. The requests took connections from the thread's pools on the way, and
+        // what a pool notes of that (which request has which connection) is the pool's to change.
+        usleep(200_000);
+        $log = self::$server->getOutput() . self::$server->getErrorOutput();
+        self::assertSame(2, substr_count($log, 'one for all requests, and a request changed it'), $log);
     }
 
     public function testEveryRequestOfAThreadIsServedByTheSameApp(): void
