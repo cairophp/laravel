@@ -64,6 +64,27 @@ final class SqlitePoolTest extends ServerCase
         self::assertSame($new, $found, 'a connection as new, and not the one that was left');
     }
 
+    /**
+     * A warm page that asks the database leaves the thread a connection that was opened before
+     * its requests. It is one of the app's objects then, whose properties each request has for
+     * itself, and the pool looks at a connection outside every request: what a request did to
+     * such a connection is seen there too.
+     */
+    public function testAConnectionOpenedBeforeTheRequestsIsLookedAtToo(): void
+    {
+        $this->env = ['CAIRO_LARAVEL_TEST_SQLITE_POOL' => '{"reset":true}'];
+        $this->start('--warm=/cairo-test/sqlite-found');
+        if ($this->json('/cairo-test/sqlite-pool')['driver'] !== 'sqlite') {
+            self::markTestSkipped('the test app is not on SQLite');
+        }
+        foreach (['function', 'old-function', 'aggregate'] as $what) {
+            self::assertSame(['left' => $what], $this->json("/cairo-test/sqlite-leave/{$what}"));
+            $found = $this->json('/cairo-test/sqlite-found');
+            self::assertNull($found['function'], "the next request has no connection with the {$what} that was left");
+            self::assertSame(1, $found['pools'][0]['open'], 'the one that was left is closed');
+        }
+    }
+
     /** The default, as any pool has it: the test above shows nothing unless this one finds what was left. */
     public function testAConnectionKeepsWhatARequestLeftUnlessAsked(): void
     {
