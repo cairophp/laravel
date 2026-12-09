@@ -37,6 +37,19 @@ final class IsolationTest extends ServerCase
         self::assertCount(1, $warmed['connections']);
     }
 
+    public function testWhatEloquentAndTheRouterRememberIsThereBeforeTheFirstRequest(): void
+    {
+        $this->start('--in-flight=1');
+        // The first request of the thread, and it asks no model and no other route anything.
+        $warmed = $this->json('/cairo-test/warmed');
+        self::assertContains('App\\Models\\User', $warmed['mutators']);
+        self::assertNotSame([], $warmed['casts'], 'the types of the casts of App\\Models\\User');
+        self::assertTrue($warmed['route']['compiled']);
+        self::assertContains('web', $warmed['route']['middleware'] ?? [], 'the middleware of a route no request was on');
+        // And the app is as boot left it for all that: a request finds nothing of another.
+        self::assertSame([], $this->json('/cairo-test/probe'));
+    }
+
     public function testEveryRequestStartsWithWhatAWarmRequestLeft(): void
     {
         $this->start('--in-flight=1', '--warm=/cairo-test/counted', '--warm=/cairo-test/whoami');

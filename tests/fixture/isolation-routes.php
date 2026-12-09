@@ -110,6 +110,14 @@ Route::get('/cairo-test/warmed', fn () => [
     'models' => array_keys((new ReflectionProperty(Model::class, 'booted'))->getValue()),
     'inflector' => (new ReflectionProperty(Illuminate\Support\Pluralizer::class, 'inflector'))->getValue() !== null,
     'connections' => array_keys(DB::getConnections()),
+    // What Eloquent keeps of a model's class, before this request asked a model anything,
+    'mutators' => array_keys((new ReflectionProperty(Model::class, 'mutatorCache'))->getValue()),
+    'casts' => array_keys((new ReflectionProperty(Model::class, 'castTypeCache'))->getValue()),
+    // and of the routes, one that this request is not on: its pattern and its middleware.
+    'route' => (static fn (Illuminate\Routing\Route $route): array => [
+        'compiled' => $route->getCompiled() !== null,
+        'middleware' => $route->computedMiddleware,
+    ])(Route::getRoutes()->get('GET')['cairo-test/counted']),
 ]);
 // and what a warm request left in the app is where every request starts, not what the last one left.
 Route::get('/cairo-test/counted', fn () => ['count' => ++app('cairo-test.booted')->count]);
