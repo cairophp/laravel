@@ -28,6 +28,8 @@ final class ServeCommand extends Command implements SignalableCommandInterface
                     {--pool= : Connections from pools of the thread: request, statement or off}
                     {--pool-max= : The connections a thread opens to one server}
                     {--warm=* : A path that each thread requests once before it serves (repeat it for more)}
+                    {--stop-when-client-leaves : Stop a request at its next wait once its client is gone}
+                    {--max-queue-wait= : The seconds a request may wait for its turn before it gets a 503 (0: no limit)}
                     {--leaks : Log what the requests share and one of them changed}
                     {--watch : Reload the app when its files change}
                     {--binary= : The path to the cairo binary}';
