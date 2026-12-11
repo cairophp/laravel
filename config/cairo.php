@@ -30,9 +30,28 @@ return [
      | is stopped: what it waits for throws Cairo\Context\DeadlineExceeded, and code
      | that goes on all the same is unwound 50 ms later, as PHP ends a script at
      | max_execution_time. The other requests of the thread are not touched. A
-     | client that leaves does not stop its request: it runs to its end, or to here.
+     | client that leaves does not stop its request: it runs to its end, or to here
+     | (see stop_when_client_leaves).
      */
     'timeout' => 30,
+
+    /*
+     | What a request does once its client has left. By default it runs to its end,
+     | as under PHP-FPM and Octane. With true it is stopped at its next wait (a
+     | query, an HTTP call, a sleep throws Cairo\Context\Canceled), as a request of
+     | a Go server is: a transaction it has open is rolled back, and its place is
+     | free for a client that is still there. Code that never waits runs to its
+     | end either way. Turn it on when no request may stop between two writes
+     | that belong together outside one transaction.
+     */
+    'stop_when_client_leaves' => (bool) env('CAIRO_STOP_WHEN_CLIENT_LEAVES', false),
+
+    /*
+     | Overload: the seconds a request may wait for its turn (a place of in_flight)
+     | before it is refused with a 503 and Retry-After, instead of run for a client
+     | that has most likely given up. 0 for no limit. Needs Cairo 0.16 or newer.
+     */
+    'max_queue_wait' => (float) env('CAIRO_MAX_QUEUE_WAIT', 0),
 
     /*
      | Database connections and Redis clients (Predis) come from pools of the thread,

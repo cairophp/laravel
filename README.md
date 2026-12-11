@@ -76,6 +76,8 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `in_flight` | `--in-flight` | 8 | Requests a thread runs at once, each in a world on the thread's app |
 | `max_requests` | `--max-requests` | 500 | Requests for each of those before the thread is replaced; 0 for never |
 | `timeout` | `--timeout` | 30 | The seconds a request may take, see [Deadlines](#deadlines) |
+| `stop_when_client_leaves` | `--stop-when-client-leaves` | off | A request ends at its next wait once its client is gone, see [Deadlines](#deadlines) |
+| `max_queue_wait` | `--max-queue-wait` | 0 | The seconds a request may wait for its turn before it gets a 503, see [Overload](#overload); 0 for no limit |
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
 | `pool_max` | `--pool-max` | twice `in_flight` | The most connections a thread opens to one server (not to a SQLite file) |
 | `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
@@ -308,10 +310,35 @@ them. (Cairo's own rule, which a handler of a Cairo app gets, ends every wait of
 its client has left. The runtime runs Laravel under a context of `withoutCancel()` for the time
 the request has.)
 
+`stop_when_client_leaves` (off by default) turns that around, for an app that wants what a Go
+server does: the request runs under its own context, and once its client has left, its next wait
+(a query, an HTTP call, a `sleep()`) throws `Cairo\Context\Canceled`. A transaction it has open
+is rolled back, `finally` blocks and `terminate()` run, its place is free for a client that is
+still there, and Laravel's log has no error for it. Code that never waits runs to its end either
+way. Under overload, where clients give up while their requests run, this is what keeps a server
+from working for nobody. Leave it off when a request writes in several steps that belong
+together and are not one transaction: it can be stopped between two of them.
+
 A response that is sent while it is made (`response()->stream()`, `eventStream()`, a download)
 is the exception: it writes to its client, so it stops at its next wait once the client has
 left, as PHP stops a script that writes to a client that is gone. Nothing is logged for it, and
 `terminate()` still runs.
+
+## Overload
+
+When more requests come than the threads can run, they wait for a place (`in_flight`), in Go,
+where a waiting request costs no PHP memory. Three things keep the server answering then:
+
+- A request whose client left while it waited is never run.
+- Once the request that has waited longest has waited 0.1 s, the newest goes first (Cairo 0.16
+  and newer; `Cairo\App::newestFirstAfter()` in `server.php` changes the time, and 0 keeps the
+  order of arrival). Under overload the oldest request is the one closest to its client's own
+  timeout: served in order, every answer comes too late.
+- `max_queue_wait` (off by default; Cairo 0.16 and newer): a request that has waited that many
+  seconds gets a `503` with `Retry-After` right then, and is not run.
+
+`stop_when_client_leaves` ([Deadlines](#deadlines)) does the same for a request that already
+runs.
 
 ## What stays shared
 

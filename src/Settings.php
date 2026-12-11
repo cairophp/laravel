@@ -27,6 +27,8 @@ final class Settings
         'pool_max' => 'CAIRO_LARAVEL_POOL_MAX',
         'leaks' => 'CAIRO_LARAVEL_LEAKS',
         'warm' => 'CAIRO_LARAVEL_WARM',
+        'stop_when_client_leaves' => 'CAIRO_LARAVEL_STOP_WHEN_CLIENT_LEAVES',
+        'max_queue_wait' => 'CAIRO_LARAVEL_MAX_QUEUE_WAIT',
     ];
 
     /**
@@ -35,6 +37,8 @@ final class Settings
      * @param string $pool request, statement or off
      * @param list<string> $warm paths that each thread requests once before it serves
      * @param float $timeout the seconds a request may take
+     * @param bool $stopWhenClientLeaves a request ends at its next wait once its client is gone
+     * @param float $maxQueueWait the seconds a request may wait for its turn before it is refused; 0: no limit
      */
     public function __construct(
         public readonly string $host,
@@ -47,6 +51,8 @@ final class Settings
         public readonly bool $leaks,
         public readonly array $warm = [],
         public readonly float $timeout = 30.0,
+        public readonly bool $stopWhenClientLeaves = false,
+        public readonly float $maxQueueWait = 0.0,
     ) {
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException("cairo.port is {$port}: it takes a port from 1 to 65535.");
@@ -56,6 +62,9 @@ final class Settings
         }
         if (!is_finite($timeout) || $timeout <= 0) {
             throw new InvalidArgumentException("cairo.timeout is {$timeout}: it takes the seconds a request may take, more than 0.");
+        }
+        if (!is_finite($maxQueueWait) || $maxQueueWait < 0) {
+            throw new InvalidArgumentException("cairo.max_queue_wait is {$maxQueueWait}: it takes the seconds a request may wait for its turn, or 0 for no limit.");
         }
         foreach ($warm as $path) {
             if (!is_string($path) || !str_starts_with($path, '/')) {
@@ -90,6 +99,8 @@ final class Settings
             leaks: filter_var($config['leaks'] ?? false, FILTER_VALIDATE_BOOL),
             warm: array_values(is_string($warm) ? array_filter(explode(',', $warm), 'strlen') : (array) $warm),
             timeout: (float) ($config['timeout'] ?? 30),
+            stopWhenClientLeaves: filter_var($config['stop_when_client_leaves'] ?? false, FILTER_VALIDATE_BOOL),
+            maxQueueWait: (float) ($config['max_queue_wait'] ?? 0),
         );
     }
 

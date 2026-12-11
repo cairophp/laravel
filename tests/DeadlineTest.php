@@ -7,7 +7,8 @@ namespace Cairo\Laravel\Tests;
 /**
  * The time a request may take (`timeout`): past it the client has its 504
  * and the request's code is stopped, with nothing of it left for the next
- * request of the thread. A client that leaves stops nothing.
+ * request of the thread. A client that leaves stops nothing, unless the app
+ * asked for it (`stop_when_client_leaves`).
  */
 final class DeadlineTest extends ServerCase
 {
@@ -58,6 +59,27 @@ final class DeadlineTest extends ServerCase
         self::assertSame(['waits: start', 'waits: after the wait', 'waits: after the query', 'waits: finally'], $notes);
     }
 
+    public function testWithTheSettingARequestIsStoppedAtItsNextWaitOnceItsClientLeft(): void
+    {
+        $this->start('--in-flight=2', '--timeout=10', '--stop-when-client-leaves');
+        $this->json('/cairo-test/forget-notes');
+        $log = getenv('CAIRO_LARAVEL_TEST_APP') . '/storage/logs/laravel.log';
+        $logged = is_file($log) ? filesize($log) : 0;
+        $h = curl_init(self::$base . '/cairo-test/waits/600');
+        curl_setopt_array($h, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT_MS => 150]);
+        self::assertFalse(curl_exec($h), 'the client was to leave before the answer');
+        $deadline = microtime(true) + 5;
+        do {
+            usleep(100_000);
+            $notes = $this->notes();
+        } while (!in_array('waits: finally', $notes, true) && microtime(true) < $deadline);
+        self::assertSame(['waits: start', 'waits: caught Cairo\\Context\\Canceled', 'waits: finally'], $notes);
+        // A client that stays is served as ever, and nobody's leaving is an error in the app's log.
+        self::assertSame('{"done":true}', $this->get('/cairo-test/waits/10')[1]);
+        clearstatcache();
+        self::assertSame($logged, is_file($log) ? filesize($log) : 0, 'a client that left was logged as an error');
+    }
+
     public function testATransactionOfAStoppedRequestIsRolledBackAndItsConnectionIsFree(): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {
@@ -69,6 +91,13 @@ final class DeadlineTest extends ServerCase
         // The pool's one place: a request that still held it would keep this one waiting.
         self::assertSame(['before' => 0, 'after' => 0], $this->json('/cairo-test/pool/insert/2'));
         self::assertSame([2], $this->json('/cairo-test/pool/rows'));
+    }
+
+    public function testTheSettingComesFromTheConfigurationAndFromTheServersEnvironment(): void
+    {
+        self::assertFalse(\Cairo\Laravel\Settings::from([])->stopWhenClientLeaves);
+        self::assertTrue(\Cairo\Laravel\Settings::from(['stop_when_client_leaves' => true])->stopWhenClientLeaves);
+        self::assertTrue(\Cairo\Laravel\Settings::from([], ['CAIRO_LARAVEL_STOP_WHEN_CLIENT_LEAVES' => '1'])->stopWhenClientLeaves);
     }
 
     public function testATimeoutThatIsNoTimeIsRefused(): void

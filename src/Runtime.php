@@ -14,6 +14,7 @@ use Cairo\Http\Server;
 use Cairo\Middleware;
 use Cairo\World;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\RegisterProviders;
@@ -111,10 +112,19 @@ final class Runtime
         $app->concurrency('fibers');
         $app->maxInFlight($settings->inFlight);
         $app->maxRequests($settings->maxRequests * $settings->inFlight);
+        if ($settings->maxQueueWait > 0) {
+            if (!method_exists($app, 'maxQueueWait')) {
+                throw new RuntimeException('cairo.max_queue_wait needs Cairo 0.16.0 or newer: this one has no Cairo\\App::maxQueueWait().');
+            }
+            $app->maxQueueWait($settings->maxQueueWait);
+        }
         $http->publicDir($laravel->publicPath());
         $http->use(Middleware::timeout($settings->timeout));
 
         // Before the app's objects are kept: what is done here every world starts with.
+        if ($settings->stopWhenClientLeaves) {
+            self::quietWhenClientLeaves($laravel);
+        }
         Warm::app($laravel);
         foreach (Warm::paths($laravel, $settings->warm) as $line) {
             error_log("warm: $line");
@@ -127,12 +137,16 @@ final class Runtime
             }
         }
         $timeout = $settings->timeout;
-        $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout): Response {
+        $stop = $settings->stopWhenClientLeaves;
+        $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout, $stop): Response {
+            $answer = static fn (): Response => self::answer($laravel, $req, $ctx);
             // As under PHP-FPM and Octane, a client that leaves does not end its request in the
             // middle of its writes: the request runs under a context that only its deadline ends.
-            $whole = $ctx->withoutCancel(min($ctx->remaining(), $timeout));
+            // Not where the app asked for it (stop_when_client_leaves): there the request's own
+            // context is the one, as under a Go server, and ends its next wait once the client is gone.
+            $whole = $stop ? null : $ctx->withoutCancel(min($ctx->remaining(), $timeout));
             try {
-                return (new World())->run(static fn (): Response => $whole->run(static fn (): Response => self::answer($laravel, $req, $ctx)));
+                return (new World())->run($whole === null ? $answer : static fn (): Response => $whole->run($answer));
             } finally {
                 // Outside every world again: what the requests share is looked at from here.
                 foreach ($shared->leaks?->check() ?? [] as $line) {
@@ -140,6 +154,20 @@ final class Runtime
                 }
             }
         });
+    }
+
+    /**
+     * A request that was stopped because its client left (stop_when_client_leaves) ends with
+     * Cairo\Context\Canceled, which Laravel's handler would log as an error of the app's, once for
+     * every such client. It stays out of the log when the request's own context says that its
+     * client is gone, and only then: a context the app canceled itself is the app's to hear of.
+     */
+    private static function quietWhenClientLeaves(Application $laravel): void
+    {
+        $handler = $laravel->make(ExceptionHandler::class);
+        if (method_exists($handler, 'dontReportWhen')) {
+            $handler->dontReportWhen(static fn (Throwable $e): bool => $e instanceof Canceled && Context::current()->err() instanceof Canceled);
+        }
     }
 
     /**
