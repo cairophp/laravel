@@ -9,7 +9,9 @@ return [
     'port' => (int) env('CAIRO_PORT', 8000),
 
     /*
-     | PHP threads, each with one booted app: "auto" is one for each CPU.
+     | PHP threads, each with one booted app: "auto" is one for each CPU
+     | the process may use (on a Cairo after 0.16.0 a container's CPU limit counts,
+     | rounded up, and it is 2 at least).
      */
     'threads' => env('CAIRO_THREADS', 'auto'),
 

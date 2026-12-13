@@ -29,12 +29,18 @@ jobs:
   # The tests serve a real Laravel app with the cairo binary of a release,
   # one for each PHP that Cairo is released for.
   server:
-    name: server (PHP ${{ matrix.php }})
+    name: server (PHP ${{ matrix.php }}${{ matrix.laravel && format(', Laravel {0}', matrix.laravel) || '' }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         php: ["8.3", "8.4", "8.5", "8.6"]
+        laravel: [""]
+        include:
+          # composer.json allows Laravel 12 too, whose managers bind the
+          # closures they are given: one job serves an app of that version.
+          - php: "8.4"
+            laravel: "^12.0"
     env:
       CAIRO_VERSION: v0.13.2
       CAIRO_LARAVEL_TEST_DB_DRIVER: mariadb
@@ -93,10 +99,13 @@ jobs:
           echo "CAIRO_BINARY=$RUNNER_TEMP/cairo/$ASSET" >> "$GITHUB_ENV"
       - run: composer install --no-interaction --no-progress
       - name: A Laravel app with the package
+        env:
+          LARAVEL: ${{ matrix.laravel }}
         run: |
           set -euo pipefail
-          tests/fixture/setup.sh "$RUNNER_TEMP/app"
+          tests/fixture/setup.sh "$RUNNER_TEMP/app" "$LARAVEL"
           composer --working-dir="$RUNNER_TEMP/app" require predis/predis --no-interaction --quiet
+          php "$RUNNER_TEMP/app/artisan" --version
           echo "CAIRO_LARAVEL_TEST_APP=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
       # A test that skips here is a test that did not run.
       - run: vendor/bin/phpunit --fail-on-skipped

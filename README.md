@@ -235,7 +235,11 @@ keeps up to 1024, or the `max` of the connection's own `pool` entry).
 
 What is not pooled, and stays as Laravel has it: an in-memory SQLite database and one named by
 a `file:` URI (each connection of a pool would be a database of its own), a connection that was
-given a PDO by hand, the phpredis client (not built yet), and Redis clusters. `hold: statement` is taken for
+given a PDO by hand, the phpredis client (not built yet), and Redis clusters. A phpredis client
+is one connection for each request's app, as Laravel makes it: the tasks of one request share
+it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to set (up to 0.16.0, add
+`$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
+use Predis). `hold: statement` is taken for
 MySQL and MariaDB (on a Laravel that reads the id of an inserted row inside the statement) and
 PostgreSQL; elsewhere a request keeps its connection. The tasks of `Concurrency::run()` each
 get a connection of their own.
