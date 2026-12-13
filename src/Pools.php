@@ -76,7 +76,7 @@ final class Pools
         // Laravel's own connector, whose PDO says what a request added to it. Not over a connector the app named.
         $laravel->bindIf('db.connector.sqlite', static fn () => new Database\SQLiteSettings());
         $pooled = static function (RedisManager $redis) use ($max): void {
-            $redis->extend('predis', static fn () => new Redis\PooledPredisConnector(new PredisConnector(), ['max' => $max]));
+            $redis->extend('predis', fn () => new Redis\PooledPredisConnector(new PredisConnector(), ['max' => $max]));
         };
         $laravel->afterResolving('redis', $pooled);
         if ($laravel->resolved('db')) {
