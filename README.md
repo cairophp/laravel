@@ -81,7 +81,7 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 | `pool` | `--pool` | `request` | Database connections and Redis clients from pools of the thread, see [Connection pools](#connection-pools): `request`, `statement` or `off` |
 | `pool_max` | `--pool-max` | twice `in_flight` | The most connections a thread opens to one server (not to a SQLite file) |
 | `warm_framework` | `--warm-framework=off` | on | Each thread requests a page the app does not have, once, before it serves, see [Warm boot](#warm-boot) |
-| `warm` | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
+| `warm` (`CAIRO_WARM`) | `--warm` | none | Paths that each thread requests once before it serves, see [Warm boot](#warm-boot) |
 | `leaks` | `--leaks` | off | The leak watch, see [What stays shared](#what-stays-shared) |
 | | `--binary` | | The path to the cairo binary, when it is not on `PATH` or in the app's root |
 
@@ -146,13 +146,15 @@ thread does them **once, before its requests**, and every world starts with them
   catch-all) is not asked at all: that route is the app's code, and the app names its own pages
   below. `'warm_framework' => false` (or `--warm-framework=off`) turns it off, for an app whose
   404 does something that a booting thread should not do.
-- With `warm` in `config/cairo.php` (or `--warm=/ --warm=/login`): each thread also requests
-  those paths once, through the HTTP kernel, before it serves. Whatever a request builds on its
-  way to those pages is then built too (the route's middleware, views, the services of its
-  controller). What a warm request left elsewhere than in the container, in a static or in a
-  service that boot made, is where every request starts: name pages that any visitor gets, run
-  the app's tests against the server, and let `--leaks` tell what the requests share. A warm
-  path that fails is logged (`warm: GET /x answered 500`) and the server serves without it.
+- With `CAIRO_WARM=/,/login` in `.env` (`warm` in `config/cairo.php`, or
+  `--warm=/ --warm=/login`): each thread also requests those paths once, through the HTTP
+  kernel, before it serves. Whatever a request builds on its way to those pages is then built
+  too (the route's middleware, views, the services of its controller): on a page that reads a
+  row, the app's own pages warm measured another 4% less CPU. What a warm request left elsewhere
+  than in the container, in a static or in a service that boot made, is where every request
+  starts: name pages that any visitor gets, run the app's tests against the server, and let
+  `--leaks` tell what the requests share. A warm path that fails is logged
+  (`warm: GET /x answered 500`) and the server serves without it. `cairo:install` says so.
 
 After the warm requests the container holds what it held before (the instances they made are
 forgotten, the scoped ones too, and the auth guards), as at the end of a request's lifecycle.

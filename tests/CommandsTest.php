@@ -16,6 +16,7 @@ final class CommandsTest extends ServerCase
         self::assertSame(0, $exit, $output);
         self::assertFileEquals(dirname(__DIR__) . '/stubs/server.php', "{$app}/server.php");
         self::assertFileEquals(dirname(__DIR__) . '/config/cairo.php', "{$app}/config/cairo.php");
+        self::assertStringContainsString('CAIRO_WARM', $output, 'what only the app can say: its pages');
     }
 
     public function testStatusReloadAndStopFindTheServerThatServeStarted(): void
