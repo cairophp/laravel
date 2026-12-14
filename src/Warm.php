@@ -31,6 +31,9 @@ use Throwable;
  */
 final class Warm
 {
+    /** The path of the request that warms the framework itself: one that no app has a page for. */
+    public const NOWHERE = '/__cairo/warm';
+
     /** The services nearly every request asks the container for (the list Laravel Octane warms). */
     private const SERVICES = [
         'auth', 'cache', 'cache.store', 'config', 'cookie', 'db', 'db.factory', 'db.transactions', 'encrypter', 'files',
@@ -132,19 +135,33 @@ final class Warm
     }
 
     /**
-     * Whole requests, for an app that names paths in `cairo.warm`: each is
-     * answered once through the HTTP kernel, so what a request builds on its
-     * way (middleware, the route, views, the services of its controller) is
-     * built. Then the container is put back to hold what it held before, as
-     * Laravel ends a request's lifecycle. What a warm request left elsewhere
-     * (in a static, in a service that boot made) every world starts with:
-     * the paths are the app's choice, and are pages that any visitor gets.
+     * Whole requests, each answered once through the HTTP kernel, so what a
+     * request builds on its way is built. First one that needs no word of
+     * the app ($framework): a GET for a path the app has no route for
+     * (NOWHERE), which passes the global middleware and is answered 404 by
+     * the exception handler, as any visitor's is. What Laravel builds for
+     * every request, whatever its route, is then built: the pipeline with
+     * the global middleware, the request's own services, the handler and
+     * its error page. An app with a route for every path (a fallback, a
+     * catch-all) gets none: that route is code of the app's, which the app
+     * names itself. Then the paths the app names in `cairo.warm`
+     * (middleware, the route, views, the services of its controller).
+     *
+     * Each has the header X-Cairo-Warm: 1, for an app that counts its
+     * requests. Then the container is put back to hold what it held before,
+     * as Laravel ends a request's lifecycle. What a warm request left
+     * elsewhere (in a static, in a service that boot made) every world
+     * starts with: the paths are the app's choice, and are pages that any
+     * visitor gets.
      *
      * @param list<string> $paths
      * @return list<string> a line for each path that was not answered well
      */
-    public static function paths(Application $app, array $paths): array
+    public static function requests(Application $app, array $paths, bool $framework = true): array
     {
+        if ($framework && !self::routed($app, self::NOWHERE)) {
+            $paths = [self::NOWHERE, ...$paths];
+        }
         if ($paths === []) {
             return [];
         }
@@ -154,10 +171,12 @@ final class Warm
         $failed = [];
         foreach ($paths as $path) {
             try {
-                $request = Request::create($path, 'GET');
+                $request = self::request($path);
                 $response = $kernel->handle($request);
                 $kernel->terminate($request, $response);
-                if ($response->getStatusCode() >= 500) {
+                // The framework's own is answered as the app answers a page it does not have
+                // just then (a 503 in maintenance mode): nothing to tell of.
+                if ($response->getStatusCode() >= 500 && $path !== self::NOWHERE) {
                     $failed[] = "GET {$path} answered {$response->getStatusCode()}";
                 }
             } catch (Throwable $e) {
@@ -177,6 +196,27 @@ final class Warm
         $app->resolved('auth') && $app->make('auth')->forgetGuards();
         Facade::clearResolvedInstances();
         return $failed;
+    }
+
+    private static function request(string $path): Request
+    {
+        return Request::create($path, 'GET', [], [], [], ['HTTP_X_CAIRO_WARM' => '1']);
+    }
+
+    /** Whether a route of the app answers a GET for $path. Asked of each route, so none is bound to the request. */
+    private static function routed(Application $app, string $path): bool
+    {
+        try {
+            $request = self::request($path);
+            foreach ($app->make('router')->getRoutes()->getRoutes() as $route) {
+                if ($route->matches($request)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable) {
+            return true;   // routes that cannot be asked: no request before the app's own
+        }
     }
 
     /** @return list<class-string<Model>> the models of app/Models that boot can make */

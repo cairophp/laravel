@@ -126,7 +126,7 @@ final class Runtime
             self::quietWhenClientLeaves($laravel);
         }
         Warm::app($laravel);
-        foreach (Warm::paths($laravel, $settings->warm) as $line) {
+        foreach (Warm::requests($laravel, $settings->warm, $settings->warmFramework) as $line) {
             error_log("warm: $line");
         }
         $shared = new SharedApp($laravel, watch: $settings->leaks);

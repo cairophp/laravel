@@ -122,3 +122,11 @@ Route::get('/cairo-test/warmed', fn () => [
 // and what a warm request left in the app is where every request starts, not what the last one left.
 Route::get('/cairo-test/counted', fn () => ['count' => ++app('cairo-test.booted')->count]);
 Route::get('/cairo-test/fails', fn () => throw new RuntimeException('this page fails'));
+// The requests a thread answered before it served, as the app saw them: each with its mark.
+Event::listen(Illuminate\Foundation\Http\Events\RequestHandled::class, static function ($handled): void {
+    app('cairo-test.booted')->log[] = $handled->request->getPathInfo() . ' ' . $handled->request->headers->get('X-Cairo-Warm') . ' ' . $handled->response->getStatusCode();
+});
+Route::get('/cairo-test/warm-requests', fn () => app('cairo-test.booted')->log);
+if (getenv('CAIRO_TEST_FALLBACK')) {
+    Route::fallback(fn () => response('the app has a page for every path', 404));
+}
