@@ -27,6 +27,7 @@ final class Settings
         'pool_max' => 'CAIRO_LARAVEL_POOL_MAX',
         'leaks' => 'CAIRO_LARAVEL_LEAKS',
         'warm' => 'CAIRO_LARAVEL_WARM',
+        'warm_framework' => 'CAIRO_LARAVEL_WARM_FRAMEWORK',
         'stop_when_client_leaves' => 'CAIRO_LARAVEL_STOP_WHEN_CLIENT_LEAVES',
         'max_queue_wait' => 'CAIRO_LARAVEL_MAX_QUEUE_WAIT',
     ];
@@ -39,6 +40,7 @@ final class Settings
      * @param float $timeout the seconds a request may take
      * @param bool $stopWhenClientLeaves a request ends at its next wait once its client is gone
      * @param float $maxQueueWait the seconds a request may wait for its turn before it is refused; 0: no limit
+     * @param bool $warmFramework each thread also requests a page the app does not have, once, before it serves
      */
     public function __construct(
         public readonly string $host,
@@ -53,6 +55,7 @@ final class Settings
         public readonly float $timeout = 30.0,
         public readonly bool $stopWhenClientLeaves = false,
         public readonly float $maxQueueWait = 0.0,
+        public readonly bool $warmFramework = true,
     ) {
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException("cairo.port is {$port}: it takes a port from 1 to 65535.");
@@ -101,6 +104,7 @@ final class Settings
             timeout: (float) ($config['timeout'] ?? 30),
             stopWhenClientLeaves: filter_var($config['stop_when_client_leaves'] ?? false, FILTER_VALIDATE_BOOL),
             maxQueueWait: (float) ($config['max_queue_wait'] ?? 0),
+            warmFramework: filter_var($config['warm_framework'] ?? true, FILTER_VALIDATE_BOOL),
         );
     }
 

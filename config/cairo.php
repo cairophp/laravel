@@ -72,11 +72,24 @@ return [
     /*
      | A request starts with the app as boot left it, so what a thread does before
      | its requests no request does again. The models of app/Models are always
-     | booted then. Each path named here is requested once as well (a GET, by each
-     | thread, before it serves), so what a request builds on its way is built
-     | already: ['/', '/login']. Name pages that any visitor gets: what a warm
-     | request left in the app is where every request starts.
+     | booted then.
+     |
+     | warm_framework: each thread also requests a page the app does not have
+     | (GET /__cairo/warm, answered 404 by the app's own handler), once, before it
+     | serves, so what Laravel builds for every request is built already: the
+     | global middleware, the request's services, the exception handler. An app
+     | with a fallback route gets none. Turn it off when the app's 404 does
+     | something a thread should not do as it boots.
+     |
+     | warm: each path named here is requested once as well (a GET), so what a
+     | request builds on its way to that page is built too: ['/', '/login']. Name
+     | pages that any visitor gets: what a warm request left in the app is where
+     | every request starts.
+     |
+     | A warm request has the header X-Cairo-Warm: 1, for an app that counts its
+     | requests. A client can send the same header: never let it open anything.
      */
+    'warm_framework' => (bool) env('CAIRO_WARM_FRAMEWORK', true),
     'warm' => [],
 
     /*

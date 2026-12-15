@@ -61,6 +61,31 @@ final class IsolationTest extends ServerCase
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
     }
 
+    public function testAThreadAsksForAPageTheAppDoesNotHaveBeforeItServes(): void
+    {
+        $this->start('--in-flight=1', '--warm=/cairo-test/counted');
+        // The framework's own request first, then the app's, each marked, and none of a client's:
+        // a request starts with the app as boot left it, however many came before.
+        $warm = ['/__cairo/warm 1 404', '/cairo-test/counted 1 200'];
+        self::assertSame($warm, $this->json('/cairo-test/warm-requests'));
+        self::assertSame($warm, $this->json('/cairo-test/warm-requests'));
+        self::assertSame([404, $this->get('/cairo-test/nothing-here')[1]], $this->get('/__cairo/warm'));
+    }
+
+    public function testNoPageIsAskedForWhenTheAppTurnsItOff(): void
+    {
+        $this->start('--in-flight=1', '--warm-framework=off');
+        self::assertSame([], $this->json('/cairo-test/warm-requests'));
+    }
+
+    public function testAnAppWithAFallbackRouteIsNotAskedForIt(): void
+    {
+        $this->env = ['CAIRO_TEST_FALLBACK' => '1'];
+        $this->start('--in-flight=1');
+        self::assertSame([], $this->json('/cairo-test/warm-requests'));
+        self::assertSame([404, 'the app has a page for every path'], $this->get('/cairo-test/nothing-here'));
+    }
+
     public function testAWarmPathThatFailsIsLoggedAndTheServerServes(): void
     {
         $this->start('--warm=/cairo-test/fails');
