@@ -51,7 +51,14 @@ final class PooledPredisConnection extends PredisConnection
     {
         $name = strtolower($method);
         $request = Context::current()->requestId;
-        $this->client = $this->pool->get();
+        $client = $this->pool->get();
+        // Laravel's command() reads the client from this connection, which the tasks of a
+        // request share: no other fiber of the thread runs between here and there. Before
+        // Cairo's time slices none could.
+        if (function_exists('Cairo\\keepTurn')) {
+            \Cairo\keepTurn();
+        }
+        $this->client = $client;
         try {
             return parent::command($method, $parameters);
         } finally {
