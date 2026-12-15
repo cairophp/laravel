@@ -82,15 +82,15 @@ return [
      | something a thread should not do as it boots.
      |
      | warm: each path named here is requested once as well (a GET), so what a
-     | request builds on its way to that page is built too: ['/', '/login']. Name
-     | pages that any visitor gets: what a warm request left in the app is where
-     | every request starts.
+     | request builds on its way to that page is built too: CAIRO_WARM=/,/login
+     | in .env, or a list here. Name pages that any visitor gets: what a warm
+     | request left in the app is where every request starts.
      |
      | A warm request has the header X-Cairo-Warm: 1, for an app that counts its
      | requests. A client can send the same header: never let it open anything.
      */
     'warm_framework' => (bool) env('CAIRO_WARM_FRAMEWORK', true),
-    'warm' => [],
+    'warm' => array_values(array_filter(explode(',', (string) env('CAIRO_WARM', '')), 'strlen')),
 
     /*
      | The leak watch: after every request, log what the requests share and one of
