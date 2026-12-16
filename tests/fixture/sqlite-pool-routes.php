@@ -19,6 +19,10 @@ Route::get('/cairo-test/sqlite-pool', static fn () => [
     'pools' => array_values(Pools::stats()),
 ]);
 
+// What the thread's pools hold, asked without the app's session, which is in the database:
+// this request takes no connection, so it changes nothing of what it reports.
+Route::get('/cairo-test/pools', static fn () => array_values(Pools::stats()))->withoutMiddleware('web');
+
 // An in-memory database is its connection's own, so it is not pooled: what one statement
 // made, the next one of the request still finds.
 Route::get('/cairo-test/sqlite-memory', static function () {

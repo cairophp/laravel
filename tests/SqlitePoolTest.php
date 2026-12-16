@@ -98,6 +98,26 @@ final class SqlitePoolTest extends ServerCase
         self::assertSame(1, $found['pools'][0]['open']);
     }
 
+    /**
+     * The requests of these tests come in turn: each is sent once the one before has ended.
+     * A request gives its connection back after it has answered, and the settings of a SQLite
+     * connection are looked at on that way. Under Cairo's time slices the next request can
+     * begin in the middle of that, find the connection out and open a second one, as it does
+     * beside any request that still runs, and these tests count the connections.
+     */
+    protected function json(string $path): array
+    {
+        $deadline = microtime(true) + 10;
+        do {
+            $out = 0;
+            foreach (parent::json('/cairo-test/pools') as $pool) {
+                $out += $pool['open'] - $pool['idle'];
+            }
+        } while ($out > 0 && microtime(true) < $deadline);
+        self::assertSame(0, $out, 'the request before still has its connection');
+        return parent::json($path);
+    }
+
     /** A server whose SQLite connection has this `pool` entry (JSON). */
     private function startWith(string $pool): void
     {
