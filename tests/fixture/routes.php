@@ -156,3 +156,7 @@ require __DIR__ . '/octane-routes.php';
 require __DIR__ . '/stream-routes.php';
 require __DIR__ . '/sqlite-pool-routes.php';
 require __DIR__ . '/pgsql-reset-routes.php';
+
+// A route that routes/cairo.php has too (cairo-routes.php): Cairo answers it
+// there, and this one is never reached (CairoRoutesTest).
+Route::get('/cairo-test/beside/{id}', fn () => 'laravel');

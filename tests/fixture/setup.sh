@@ -15,4 +15,5 @@ cd "$dir"
 composer config repositories.cairo-laravel "{\"type\":\"path\",\"url\":\"$pkg\",\"options\":{\"symlink\":true}}"
 composer require cairophp/laravel:@dev --no-interaction --quiet
 printf "\nrequire '%s/tests/fixture/routes.php';\n" "$pkg" >> routes/web.php
+printf "<?php\n\nrequire '%s/tests/fixture/cairo-routes.php';\n" "$pkg" > routes/cairo.php
 php artisan cairo:install
