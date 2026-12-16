@@ -101,8 +101,8 @@ final class Runtime
     /**
      * Declares on $app how the threads run (how many, the requests each has
      * in flight, when it is replaced) and on $http the app's public
-     * directory, the time a request may take and the fallback route that
-     * Laravel answers.
+     * directory, the time a request may take, the routes of the app's
+     * routes/cairo.php and the fallback route that Laravel answers.
      */
     public function serve(App $app, Server $http): void
     {
@@ -136,6 +136,7 @@ final class Runtime
                 error_log("one for all requests: $what ($count)");
             }
         }
+        CairoRoutes::load($http, $laravel);
         $timeout = $settings->timeout;
         $stop = $settings->stopWhenClientLeaves;
         $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout, $stop): Response {

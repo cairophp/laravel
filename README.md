@@ -361,6 +361,39 @@ where a waiting request costs no PHP memory. Three things keep the server answer
 `stop_when_client_leaves` ([Deadlines](#deadlines)) does the same for a request that already
 runs.
 
+## Routes beside Laravel's: routes/cairo.php
+
+`routes/cairo.php`, when the app has one, declares routes on Cairo's own HTTP server, beside
+Laravel's. Each thread runs it as it boots, with the server as `$http`, and Cairo answers its
+routes before Laravel's. That is the place for a hot route whose answer needs nothing of Laravel,
+answered by a handler in Go or Rust that is compiled into the cairo binary (Cairo 0.18 and newer,
+[native routes](https://cairophp.github.io/docs/docs.html#native-routes)). The class names the
+language, and the name is the one the handler registered:
+
+```php
+<?php
+
+use Cairo\Http\GoRoute;
+use Cairo\Http\RustRoute;
+
+/** @var Cairo\Http\Server $http */
+$http->get('/api/v1/chirps', new GoRoute('chirps.feed'));              // cairo.Route("chirps.feed", h) in Go
+$http->get('/api/v1/chirps/{chirp}', new RustRoute('chirps.show'));    // route "chirps.show" => show in cairo::module!
+```
+
+Such a request never reaches Laravel: no middleware, session or authentication of the app runs
+for it, so the handler checks what it needs itself. Cairo's own middleware, metrics, traces, the
+`timeout` and `compress()` still apply. The server does not start when the binary has no route of
+that name in that language (`cairo funcs` lists what it has). A Laravel route with the same method
+and path is never reached, and the server says so in its log as each thread boots.
+
+A PHP handler works there too (`fn (Cairo\Http\Request $req, Cairo\Context $ctx): Cairo\Http\Response`),
+for something Laravel has no part in, such as a health check. It runs outside Laravel, where the
+thread's one booted app is shared by every request: read from it, change nothing of it.
+
+Keep a route that needs the framework in Laravel, and call a native function from its controller
+instead.
+
 ## What stays shared
 
 Each request has its own values for declared properties and static properties. What it does not

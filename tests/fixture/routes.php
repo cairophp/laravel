@@ -156,3 +156,7 @@ require __DIR__ . '/octane-routes.php';
 require __DIR__ . '/stream-routes.php';
 require __DIR__ . '/sqlite-pool-routes.php';
 require __DIR__ . '/pgsql-reset-routes.php';
+
+// A route that routes/cairo.php gives to Go when CAIRO_LARAVEL_TEST_GO_ROUTE
+// is set (CairoRoutesTest).
+Route::get('/cairo-test/near/{point}', fn () => 'laravel');
