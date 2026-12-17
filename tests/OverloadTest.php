@@ -39,8 +39,16 @@ final class OverloadTest extends ServerCase
             $handles[] = $h = curl_init(self::$base . $path);
             curl_setopt($h, CURLOPT_RETURNTRANSFER, true);
             curl_multi_add_handle($multi, $h);
-            usleep(100_000);   // the first holds the thread's one place when the second comes
-            curl_multi_exec($multi, $running);
+            // The request is on the wire before the next one starts, and the
+            // server has had it for a while: the first holds the thread's one
+            // place when the second comes. One exec only starts the connection,
+            // so on a slow machine both requests could go out together.
+            $sending = microtime(true) + 5;
+            do {
+                curl_multi_exec($multi, $running);
+                curl_multi_select($multi, 0.01);
+            } while (curl_getinfo($h, CURLINFO_REQUEST_SIZE) === 0 && microtime(true) < $sending);
+            usleep(100_000);
         }
         $refusedAfter = null;
         do {
