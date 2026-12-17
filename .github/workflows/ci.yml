@@ -42,7 +42,7 @@ jobs:
           - php: "8.4"
             laravel: "^12.0"
     env:
-      CAIRO_VERSION: v0.13.2
+      CAIRO_VERSION: v0.18.0
       CAIRO_LARAVEL_TEST_DB_DRIVER: mariadb
       CAIRO_LARAVEL_TEST_DB_HOST: 127.0.0.1
       CAIRO_LARAVEL_TEST_DB_DATABASE: cairo_laravel_test
@@ -107,7 +107,5 @@ jobs:
           composer --working-dir="$RUNNER_TEMP/app" require predis/predis --no-interaction --quiet
           php "$RUNNER_TEMP/app/artisan" --version
           echo "CAIRO_LARAVEL_TEST_APP=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
-      # A test that skips here is a test that did not run. The tests of an
-      # app's cairo.yml need Cairo 0.18, which reads the file: they join when
-      # CAIRO_VERSION does.
-      - run: vendor/bin/phpunit --fail-on-skipped --exclude-group cairo-yml
+      # A test that skips here is a test that did not run.
+      - run: vendor/bin/phpunit --fail-on-skipped
