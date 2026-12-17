@@ -88,6 +88,25 @@ the signals themselves: `SIGUSR1` reloads, `SIGTERM` stops.
 An option of `cairo:serve` wins over the configuration file, also when the configuration is
 cached.
 
+### With a cairo.yml
+
+From Cairo 0.18 an app can keep its server settings in `cairo.yml` in its root (the
+[cairo CLI](https://github.com/cairophp/cli) writes one with `cairo init --laravel`, next to a
+production `php.ini`). `cairo serve` reads it, and the App of `server.php` starts from it:
+
+- Laravel answers on the HTTP server the file declares (`$runtime->http($app)` in `server.php`
+  returns it), so the file's `listen` is where the server is, and `--host`, `--port`, `host` and
+  `port` are not used.
+- What the file sets is the file's: its `threads`, `limits.max_in_flight`, `limits.max_requests`,
+  `limits.max_queue_wait`, `app.mode` and the server's `public_dir` win over `config/cairo.php`
+  and the options of `cairo:serve`. The rest of `config/cairo.php` (the timeout, the pools, the
+  warm boot) is read as before. `in_flight` still sizes the pools (`pool_max`), so keep it and
+  `limits.max_in_flight` the same when you set the second.
+
+A `server.php` written before 0.5.0 asks for a server of its own (`$app->http($runtime->address())`):
+with a `cairo.yml` that declares the HTTP server, the runtime refuses to start and says to use
+`$runtime->http($app)`.
+
 ### A new world for each request
 
 A request runs in a **new** world, through Laravel's HTTP kernel (its middleware, the router,
