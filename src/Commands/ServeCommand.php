@@ -72,8 +72,11 @@ final class ServeCommand extends Command implements SignalableCommandInterface
             'CAIRO_LARAVEL_VERBOSE' => $this->output->isVerbose() ? '1' : '',
         ], null, null);
         $this->server->start();
-        $state->write((int) $this->server->getPid(), $settings->address());
-        $this->components->info("Server running on http://{$settings->address()} (one app for each thread, a new world for each request).");
+        // The server of an app's cairo.yml listens where the file says, whatever the options are.
+        $address = is_file(base_path('cairo.yml')) ? 'the address of cairo.yml' : $settings->address();
+        $state->write((int) $this->server->getPid(), $address);
+        $on = $address === $settings->address() ? "http://{$address}" : $address;
+        $this->components->info("Server running on {$on} (one app for each thread, a new world for each request).");
         try {
             foreach ($this->server as $output) {
                 $this->output->write($output);

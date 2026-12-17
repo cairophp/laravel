@@ -34,7 +34,7 @@ use Throwable;
  *
  *     $runtime = Runtime::boot(__DIR__);
  *     $app = new App();
- *     $http = $app->http($runtime->address());
+ *     $http = $runtime->http($app);
  *     $runtime->serve($app, $http);
  *     return $app;
  *
@@ -93,6 +93,15 @@ final class Runtime
         return $this->settings->address();
     }
 
+    /**
+     * The HTTP server that Laravel answers on: the one the app's cairo.yml
+     * declares, which says where it listens, and otherwise one on address().
+     */
+    public function http(App $app): Server
+    {
+        return self::inFile($app, 'http') ? $app->http() : $app->http($this->address());
+    }
+
     public function laravel(): Application
     {
         return $this->laravel;
@@ -108,17 +117,31 @@ final class Runtime
     {
         $settings = $this->settings;
         $laravel = $this->laravel;
-        $app->threads($settings->threads ?: 'auto');
-        $app->concurrency('fibers');
-        $app->maxInFlight($settings->inFlight);
-        $app->maxRequests($settings->maxRequests * $settings->inFlight);
-        if ($settings->maxQueueWait > 0) {
+        if (self::inFile($app, 'http') && $http !== $app->http()) {
+            throw new RuntimeException('cairo.yml declares the HTTP server, and server.php another one: Laravel answers on the file\'s, $runtime->http($app).');
+        }
+        // What the app's cairo.yml sets is the file's: config/cairo.php sets the rest.
+        if (!self::inFile($app, 'threads')) {
+            $app->threads($settings->threads ?: 'auto');
+        }
+        if (!self::inFile($app, 'concurrency')) {
+            $app->concurrency('fibers');
+        }
+        if (!self::inFile($app, 'maxInFlight')) {
+            $app->maxInFlight($settings->inFlight);
+        }
+        if (!self::inFile($app, 'maxRequests')) {
+            $app->maxRequests($settings->maxRequests * $settings->inFlight);
+        }
+        if ($settings->maxQueueWait > 0 && !self::inFile($app, 'maxQueueWait')) {
             if (!method_exists($app, 'maxQueueWait')) {
                 throw new RuntimeException('cairo.max_queue_wait needs Cairo 0.16.0 or newer: this one has no Cairo\\App::maxQueueWait().');
             }
             $app->maxQueueWait($settings->maxQueueWait);
         }
-        $http->publicDir($laravel->publicPath());
+        if (!self::inFile($http, 'publicDir')) {
+            $http->publicDir($laravel->publicPath());
+        }
         $http->use(Middleware::timeout($settings->timeout));
 
         // Before the app's objects are kept: what is done here every world starts with.
@@ -155,6 +178,12 @@ final class Runtime
                 }
             }
         });
+    }
+
+    /** Whether the app's cairo.yml sets what $setter sets on $what (a Cairo before 0.18 reads no such file). */
+    private static function inFile(App|Server $what, string $setter): bool
+    {
+        return method_exists($what, 'configured') && $what->configured($setter);
     }
 
     /**

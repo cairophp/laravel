@@ -28,14 +28,20 @@ abstract class ServerCase extends TestCase
 
     protected function start(string ...$options): void
     {
+        $port = self::freePort();
+        $this->startOn("http://127.0.0.1:{$port}", "--port={$port}", '--threads=1', ...$options);
+    }
+
+    /** Runs cairo:serve with $options and waits until $base answers. */
+    protected function startOn(string $base, string ...$options): void
+    {
         $app = getenv('CAIRO_LARAVEL_TEST_APP');
         $binary = getenv('CAIRO_BINARY');
         if (!$app || !$binary) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_APP (see tests/fixture/setup.sh) and CAIRO_BINARY');
         }
-        $port = self::freePort();
-        self::$base = "http://127.0.0.1:{$port}";
-        self::$server = new Process([PHP_BINARY, 'artisan', 'cairo:serve', "--port={$port}", '--threads=1', "--binary={$binary}", ...$options], $app, $this->env);
+        self::$base = $base;
+        self::$server = new Process([PHP_BINARY, 'artisan', 'cairo:serve', "--binary={$binary}", ...$options], $app, $this->env);
         self::$server->start();
         $deadline = microtime(true) + 30;
         while (@file_get_contents(self::$base . '/cairo-test/hello') !== 'hello') {

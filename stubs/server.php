@@ -18,8 +18,10 @@ require __DIR__ . '/vendor/autoload.php';
 // Boots this thread's Laravel app and reads config/cairo.php.
 $runtime = Runtime::boot(__DIR__);
 
+// The App starts from the app's cairo.yml, when it has one: its HTTP server
+// is the one Laravel answers on, and what it sets is the file's.
 $app = new App();
-$http = $app->http($runtime->address());
+$http = $runtime->http($app);
 
 // Threads, requests in flight and recycling as configured; Laravel on $http.
 $runtime->serve($app, $http);
