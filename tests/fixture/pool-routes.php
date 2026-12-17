@@ -23,6 +23,9 @@ config(['database.connections.pooled' => [
     'pool' => json_decode(getenv('CAIRO_LARAVEL_TEST_POOL') ?: '[]', true),
 ]]);
 
+// A second connection to the same database: an app with two has to boot.
+config(['database.connections.pooled_too' => config('database.connections.pooled')]);
+
 $db = static fn () => DB::connection('pooled');
 // The server's own name for the connection a statement ran on.
 $on = static fn (): int => (int) $db()->scalar(
@@ -34,6 +37,12 @@ Route::get('/cairo-test/pool/reset', function () use ($db) {
     $db()->statement('create table cairo_pool_test (id int primary key, who int not null)');
     return ['ok' => true];
 });
+
+// A statement on each of the two connections that boot made.
+Route::get('/cairo-test/pool/two', fn () => [
+    'pooled' => (int) DB::connection('pooled')->scalar('select 1'),
+    'pooled_too' => (int) DB::connection('pooled_too')->scalar('select 2'),
+]);
 
 // Two statements with a pause between them: on which connections did they run?
 Route::get('/cairo-test/pool/ids/{ms}', function (int $ms) use ($on) {

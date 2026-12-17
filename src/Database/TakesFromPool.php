@@ -96,8 +96,13 @@ trait TakesFromPool
             parent::disconnect();
             return;
         }
-        $this->transactionsManager?->rollback($this->getName(), 0);
-        $this->transactions = 0;
+        // Only after a transaction, as Laravel itself tells its manager: one
+        // that is told of a connection that never began any keeps an entry
+        // for it, and Laravel 12's then fails for the next connection.
+        if ($this->transactions > 0) {
+            $this->transactionsManager?->rollback($this->getName(), 0);
+            $this->transactions = 0;
+        }
         $this->writePool->discard();
         $this->readPool?->discard();
     }
