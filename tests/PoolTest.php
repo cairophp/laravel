@@ -19,6 +19,20 @@ final class PoolTest extends ServerCase
         return ['request' => ['request'], 'statement' => ['statement']];
     }
 
+    /**
+     * The warm request makes both connections before the thread's app is
+     * kept, which is when each is disconnected: Laravel 12's transactions
+     * manager failed for the second one once it had been told of the first.
+     */
+    public function testAnAppWithTwoPooledConnectionsBoots(): void
+    {
+        $this->env['CAIRO_WARM'] = '/cairo-test/pool/two';
+        $this->serve('request', 8);
+        [$status, $body] = $this->get('/cairo-test/pool/two');
+        self::assertSame(200, $status, $body);
+        self::assertSame(['pooled' => 1, 'pooled_too' => 2], json_decode($body, true));
+    }
+
     public function testRequestsAtOnceEachHaveTheirOwnConnection(): void
     {
         $this->serve('request', 8);
