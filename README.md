@@ -248,7 +248,19 @@ off leaves them off for nobody.
 
 A connection holds more than its settings, and by default all of it stays on the connection for
 the request that has it next, as with any pool (Go's `database/sql`, HikariCP, Octane on any
-server): on SQLite temporary tables, attached databases, the SQL functions and collations that
+server). What a request leaves there, unless the connection is reset:
+
+| Left on the connection | MySQL, MariaDB | PostgreSQL | SQLite |
+|---|---|---|---|
+| Session variables and settings | `SET @var`, `SET time_zone`, `SET sql_mode`, `USE` | `SET`, `SET ROLE` | `PRAGMA`s the config does not name (`query_only`) |
+| Transaction isolation | `SET SESSION TRANSACTION ISOLATION LEVEL` | `SET SESSION CHARACTERISTICS` | |
+| Temporary tables | yes | yes | yes, and attached databases |
+| Locks of the user | `GET_LOCK()` not released | session advisory locks (`pg_advisory_lock()`) | |
+| Prepared statements, PDO attributes | yes | yes | yes, and the SQL functions and collations PHP added |
+| `'reset' => true` | no pool: a connection for each request | `DISCARD ALL`, then the config's settings again | the connection is closed when a request changed it |
+
+An open transaction is never left: it is rolled back before the connection goes back. On SQLite
+temporary tables, attached databases, the SQL functions and collations that
 PHP code added, the settings the config does not name (`query_only`) and PDO's attributes, on the
 other drivers what a request sets (`SET ...`). An app whose requests must not see each other's
 (one tenant's temporary table, a function that reads one request's data) names `'reset' => true`
