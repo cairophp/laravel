@@ -69,6 +69,15 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['value' => '7'], $this->json('/cairo-test/redis/get/value:7'));
     }
 
+    /** A client that a request moved to another database (SELECT) is that request's, and no other's after it. */
+    public function testAClientThatARequestChangedIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['value' => 'in 14'], $this->json('/cairo-test/redis/moved'));
+        // The only client the pool may open: the next request's is in the connection's database.
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/moved'));
+    }
+
     private function serve(int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
