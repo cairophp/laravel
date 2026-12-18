@@ -7,12 +7,16 @@ namespace Cairo\Laravel;
 use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Contracts\Session\Session;
+use Illuminate\Cookie\CookieJar;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteAction;
+use Illuminate\Session\SessionManager;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Pluralizer;
 use ReflectionClass;
@@ -149,10 +153,11 @@ final class Warm
      *
      * Each has the header X-Cairo-Warm: 1, for an app that counts its
      * requests. Then the container is put back to hold what it held before,
-     * as Laravel ends a request's lifecycle. What a warm request left
-     * elsewhere (in a static, in a service that boot made) every world
-     * starts with: the paths are the app's choice, and are pages that any
-     * visitor gets.
+     * as Laravel ends a request's lifecycle, and what they left of their
+     * visitor in the services boot made is forgotten (forgetTheVisitor()).
+     * What a warm request left elsewhere (in a static, in a service that
+     * boot made) every world starts with: the paths are the app's choice,
+     * and are pages that any visitor gets.
      *
      * @param list<string> $paths
      * @return list<string> a line for each path that was not answered well
@@ -194,8 +199,43 @@ final class Warm
         }
         $app->forgetScopedInstances();
         $app->resolved('auth') && $app->make('auth')->forgetGuards();
+        self::forgetTheVisitor($instances->getValue($app));
         Facade::clearResolvedInstances();
         return $failed;
+    }
+
+    /**
+     * The visitor of the warm requests, in the services that boot made and
+     * every world starts from: the session, the cookies queued for the
+     * answer, and the assets Vite was to preload: a new visitor starts with
+     * none of it. Octane forgets the same after each request, but gives the
+     * session a new token there, which here every world would share: the
+     * session is emptied, under a new id, and each request makes its own
+     * token, as it does after boot. Only what the container
+     * holds: a service that a warm request made and that was forgotten
+     * would be made again here, in boot, if it were asked for.
+     *
+     * @param array<array-key, mixed> $instances what the container holds, by name
+     */
+    private static function forgetTheVisitor(array $instances): void
+    {
+        $session = $instances['session'] ?? null;
+        if ($session instanceof SessionManager) {
+            foreach ($session->getDrivers() as $store) {
+                if ($store instanceof Session) {
+                    $store->flush();
+                    $store->migrate();
+                }
+            }
+        }
+        $cookies = $instances['cookie'] ?? null;
+        if ($cookies instanceof CookieJar) {
+            $cookies->flushQueuedCookies();
+        }
+        $vite = $instances[Vite::class] ?? null;
+        if ($vite instanceof Vite && method_exists($vite, 'flush')) {
+            $vite->flush();   // Laravel 12 on
+        }
     }
 
     private static function request(string $path): Request
