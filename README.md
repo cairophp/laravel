@@ -447,7 +447,9 @@ have for itself:
   `ini_set()`, `error_reporting()`. A request that changes one changes it for the requests
   beside it and after it.
 - An object that boot made and that nothing reachable from the container or a static property
-  holds.
+  holds, or that is reached only through arrays nested more than four deep inside an object
+  (five inside a static property): the walk goes that far into arrays, as deeper ones are rare
+  in a booted app and each level costs every boot.
 - What a library keeps in C (a connection of an extension that boot opened). The database
   connections and Redis connections of Laravel are closed after boot.
 
