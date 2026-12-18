@@ -160,3 +160,6 @@ require __DIR__ . '/pgsql-reset-routes.php';
 // A route that routes/cairo.php has too (cairo-routes.php): Cairo answers it
 // there, and this one is never reached (CairoRoutesTest).
 Route::get('/cairo-test/beside/{id}', fn () => 'laravel');
+
+// The CSRF token of the request's session, for one that brings no cookie.
+Route::get('/cairo-test/token', fn () => csrf_token());

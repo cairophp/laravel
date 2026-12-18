@@ -26,6 +26,17 @@ final class PooledPredisConnection extends PredisConnection
     private const BEGINS = ['multi' => true, 'watch' => true, 'pubsubloop' => true, 'monitor' => true];
     private const ENDS = ['exec' => true, 'discard' => true, 'unwatch' => true];
 
+    /**
+     * What changes the client for the commands after it (its database, its
+     * user, its name, its protocol): the request keeps that client for the
+     * rest of its commands, and it is closed when the request ends, not
+     * given to another with the change on it.
+     */
+    private const CHANGES = ['select' => true, 'auth' => true, 'client' => true, 'hello' => true, 'swapdb' => true];
+
+    /** The request that changed its client: nothing it ends gives the client back. */
+    private int $changed = self::NOBODY;
+
     private const NOBODY = -1;
 
     /** The request that keeps its client until it ends. */
@@ -62,9 +73,12 @@ final class PooledPredisConnection extends PredisConnection
         try {
             return parent::command($method, $parameters);
         } finally {
-            if (isset(self::BEGINS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
+            if (isset(self::CHANGES[$name])) {
+                $this->changed = $request;
                 $this->begun($request);
-            } elseif (isset(self::ENDS[$name])) {
+            } elseif (isset(self::BEGINS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
+                $this->begun($request);
+            } elseif (isset(self::ENDS[$name]) && $this->changed !== $request) {
                 $this->midway = self::NOBODY;
             }
             if ($this->keptBy !== $request && $this->midway !== $request) {
@@ -103,6 +117,9 @@ final class PooledPredisConnection extends PredisConnection
         $this->midway = $request;
         // Runs before the pool takes the client back (last deferred, first run).
         Context::defer(function () use ($request): void {
+            if ($this->changed === $request) {
+                $this->changed = self::NOBODY;
+            }
             if ($this->midway === $request) {
                 $this->midway = self::NOBODY;
                 $this->pool->discard();

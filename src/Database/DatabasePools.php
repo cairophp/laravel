@@ -72,7 +72,25 @@ final class DatabasePools
         $settings = ((array) ($config['pool'] ?? [])) + self::ofAFile($config) + self::defaults();
         // By what is connected to, not by name: an app may point a name at another database (a tenant's).
         unset($config['pool'], $config['name'], $settings['hold']);
-        return Pools::of($config, $settings, ...self::kept($config, $connect, ($settings['reset'] ?? false) === true));
+        $reset = ($settings['reset'] ?? false) === true;
+        if ($reset && in_array($config['driver'] ?? '', ['mysql', 'mariadb'], true)) {
+            // PDO's MySQL driver has no way to make a session as new (no
+            // COM_RESET_CONNECTION): what a request set would reach the next
+            // one, which reset forbids. Such a connection is a request's own.
+            self::once("'reset' => true on a {$config['driver']} connection: PDO cannot make its session as new, so it is not pooled (a connection for each request)");
+            return null;
+        }
+        return Pools::of($config, $settings, ...self::kept($config, $connect, $reset));
+    }
+
+    /** Logs $line once for the thread. */
+    private static function once(string $line): void
+    {
+        static $said = [];
+        if (!isset($said[$line])) {
+            $said[$line] = true;
+            error_log("cairo: {$line}");
+        }
     }
 
     /**

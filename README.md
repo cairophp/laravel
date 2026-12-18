@@ -172,7 +172,9 @@ thread does them **once, before its requests**, and every world starts with them
   row, the app's own pages warm measured another 4% less CPU. What a warm request left elsewhere
   than in the container, in a static or in a service that boot made, is where every request
   starts: name pages that any visitor gets, run the app's tests against the server, and let
-  `--leaks` tell what the requests share. A warm path that fails is logged
+  `--leaks` tell what the requests share. The session that warm requests started is emptied
+  after them, so a request that brings no session cookie starts one of its own, with a CSRF
+  token of its own. A warm path that fails is logged
   (`warm: GET /x answered 500`) and the server serves without it. `cairo:install` says so.
 
 After the warm requests the container holds what it held before (the instances they made are
@@ -198,7 +200,10 @@ changes nothing: only where the PDO and the Predis client under them come from.
 
 A Redis command takes a client and gives it back, under either setting. What goes on over
 several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCARD` or
-`UNWATCH`, and for the rest of the request after `client()`.
+`UNWATCH`, and for the rest of the request after `client()`. A command that changes the client
+for what comes after it (`SELECT`, `AUTH`, `CLIENT`, `HELLO`, `SWAPDB`) keeps it for the rest of
+the request too, and it is closed when the request ends: the next request never finds another
+request's database or user on its client.
 
 When every connection of a pool is out, a request waits for one, and only its fiber waits. A
 transaction that a request left open is rolled back when its connection goes back. A request
@@ -264,7 +269,11 @@ new connection are set again (the config's `search_path`, `timezone`, `isolation
 connection, which measured 6 to 9% fewer requests a second on pages of one to three queries.
 It is for `hold: request`: under `hold: statement` a connection goes back after each statement,
 and each one would pay for it. MySQL, MariaDB and SQL Server have no such option yet: no SQL
-statement of theirs clears a session.
+statement of theirs clears a session, and PDO has no way to ask for it. So `'reset' => true` on a
+MySQL or MariaDB connection makes it a request's own (no pool, as with `'pool' => false`, which
+the log says once), and without it what a request sets on a connection (`USE`, `SET @var`,
+`SET time_zone`, a temporary table) reaches the next request that has it: set it in every
+request that needs it, or name `'reset' => true`.
 A file has no limit of connections to keep, and a request keeps its SQLite connection until it
 ends, so `--pool-max` does not count for it: no request and no task waits for one (a thread
 keeps up to 1024, or the `max` of the connection's own `pool` entry).
