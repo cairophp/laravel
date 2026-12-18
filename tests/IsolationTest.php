@@ -61,6 +61,23 @@ final class IsolationTest extends ServerCase
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
     }
 
+    public function testTheFrameworksServicesThatAWarmRequestMadeStayWithEachRequestsOwnValues(): void
+    {
+        $this->start('--in-flight=1', '--warm=/cairo-test/kept/warm');
+        $first = $this->json('/cairo-test/kept/first');
+        $second = $this->json('/cairo-test/kept/second');
+        // Made once, before the first request, and by no request since: but the app's own
+        // singleton and Vite, which each request makes again.
+        $handler = 'Illuminate\\Contracts\\Debug\\ExceptionHandler';
+        $vite = 'Illuminate\\Foundation\\Vite';
+        self::assertSame([$handler => 1, $vite => 2, 'cairo-test.lazy' => 2, 'redirect' => 1], $first['built']);
+        self::assertSame([$handler => 1, $vite => 3, 'cairo-test.lazy' => 3, 'redirect' => 1], $second['built']);
+        // What the warm request did to the handler every request finds; what the first did, not the second.
+        self::assertContains('warm', $first['dontReport']);
+        self::assertSame($first['dontReport'], $second['dontReport']);
+        self::assertNotContains('first', $second['dontReport']);
+    }
+
     public function testANewVisitorStartsNothingOfTheWarmRequestsVisitor(): void
     {
         $this->start('--in-flight=1', '--warm=/cairo-test/visitor');

@@ -176,10 +176,13 @@ thread does them **once, before its requests**, and every world starts with them
   (`warm: GET /x answered 500`) and the server serves without it. `cairo:install` says so.
 
 After the warm requests the container holds what it held before (the instances they made are
-forgotten, the scoped ones too, and the auth guards), as at the end of a request's lifecycle, and
-their visitor is forgotten where boot's services kept it: the session is emptied under a new id,
-so each new visitor gets a CSRF token of its own, and the cookies they queued and the assets Vite
-was to preload are dropped.
+forgotten, the scoped ones too, and the auth guards), as at the end of a request's lifecycle,
+except seven services of the framework's own that every request would build again the same way:
+the Blade compiler, the redirector, the exception handler, the response factory, the maintenance
+mode manager and the two route dispatchers stay, when they are the framework's classes and reach
+nothing the warm requests made but the framework's own objects. And their visitor is forgotten
+where boot's services kept it: the session is emptied under a new id, so each new visitor gets a
+CSRF token of its own, and the cookies they queued and the assets Vite was to preload are dropped.
 Each warm request has the header `X-Cairo-Warm: 1`, so an app that counts or records its
 requests (a listener of `RequestHandled`, Telescope's filter) can leave them out. A client can
 send the same header: it is a mark to skip counting by, never a reason to let a request in.
