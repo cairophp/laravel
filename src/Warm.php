@@ -194,6 +194,13 @@ final class Warm
         }
         $app->forgetScopedInstances();
         $app->resolved('auth') && $app->make('auth')->forgetGuards();
+        // The session a warm request started (its CSRF token, the page it
+        // was on) would be where every request of the thread begins: one
+        // without a cookie of its own would get that token, which anybody
+        // can read from a page of the app. It begins empty.
+        if ($app->resolved('session')) {
+            $app->make('session')->driver()->flush();
+        }
         Facade::clearResolvedInstances();
         return $failed;
     }

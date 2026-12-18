@@ -79,3 +79,10 @@ Route::get('/cairo-test/redis/cache/{i}', function (int $i) {
 });
 
 Route::get('/cairo-test/redis/stats', fn () => array_values(Pools::stats()));
+
+// A request that moves its client to another database, and writes there.
+Route::get('/cairo-test/redis/moved', function () use ($redis) {
+    $redis()->select(14);
+    $redis()->set('cairo:moved', 'in 14');
+    return ['value' => $redis()->get('cairo:moved')];
+});
