@@ -133,6 +133,28 @@ Route::get('/cairo-test/visitor', function () {
     }
     return $seen;
 });
+// The framework's services that a warm request made stay for every request (Warm::KEPT):
+// no request builds them again, and each request has its own values in them. A singleton of
+// the app's that a warm request made is not kept, nor one of the framework's that is not on
+// that list (Vite keeps the assets of a page): each request makes its own.
+$GLOBALS['cairo_test_built'] = [];
+$cairoTestServices = ['redirect', Illuminate\Contracts\Debug\ExceptionHandler::class, Illuminate\Foundation\Vite::class, 'cairo-test.lazy'];
+foreach ($cairoTestServices as $service) {
+    app()->afterResolving($service, static function () use ($service): void {
+        $GLOBALS['cairo_test_built'][$service] = ($GLOBALS['cairo_test_built'][$service] ?? 0) + 1;
+    });
+}
+Route::get('/cairo-test/kept/{mark}', function (string $mark) {
+    $handler = app(Illuminate\Contracts\Debug\ExceptionHandler::class);
+    redirect();
+    app(Illuminate\Foundation\Vite::class);
+    app('cairo-test.lazy');
+    $dontReport = (new ReflectionProperty($handler, 'dontReport'))->getValue($handler);
+    $handler->ignore($mark);
+    $built = $GLOBALS['cairo_test_built'];
+    ksort($built);
+    return ['built' => $built, 'dontReport' => $dontReport];
+});
 // The requests a thread answered before it served, as the app saw them: each with its mark.
 Event::listen(Illuminate\Foundation\Http\Events\RequestHandled::class, static function ($handled): void {
     app('cairo-test.booted')->log[] = $handled->request->getPathInfo() . ' ' . $handled->request->headers->get('X-Cairo-Warm') . ' ' . $handled->response->getStatusCode();

@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use ArrayIterator;
+use ArrayObject;
 use Closure;
 use ReflectionClass;
 use ReflectionFunction;
 use ReflectionObject;
+use SplObjectStorage;
 use Throwable;
 use UnitEnum;
+use WeakMap;
 
 /**
  * The objects a booted app is made of: what can be reached from the
@@ -30,15 +34,52 @@ final class ObjectGraph
     {
         $seen = [spl_object_id($root) => $root];
         $level = [$root];
-        self::visit(self::statics(), $seen, $level, 5);
+        $cut = false;
+        self::visit(self::statics(), $seen, $level, 5, $cut);
+        self::walk($seen, $level, self::inside(...), 4, $cut);
+        return array_values($seen);
+    }
+
+    /**
+     * The objects that can be reached from $root without passing through
+     * one of $known, $root first unless it is one: through properties,
+     * arrays and closures, and through what PHP's own collections hold (a
+     * WeakMap's keys and values, an SplObjectStorage, an ArrayObject), which
+     * of() leaves out because a world shares them, and a closure's static
+     * variables. Null where arrays inside arrays go deeper than it looks:
+     * then what can be reached is not known.
+     *
+     * @param array<int, object> $known by spl_object_id()
+     * @return ?list<object>
+     */
+    public static function beyond(object $root, array $known): ?array
+    {
+        if (isset($known[spl_object_id($root)])) {
+            return [];
+        }
+        $seen = $known;
+        $seen[spl_object_id($root)] = $root;
+        $cut = false;
+        self::walk($seen, [$root], self::held(...), 16, $cut);
+        return $cut ? null : array_values(array_diff_key($seen, $known));
+    }
+
+    /**
+     * @param array<int, object> $seen
+     * @param list<object> $level
+     * @param Closure(object): array<array-key, mixed> $inside
+     * @param int $arrays how deep arrays inside arrays are looked into
+     * @param bool $cut set where one went deeper
+     */
+    private static function walk(array &$seen, array $level, Closure $inside, int $arrays, bool &$cut): void
+    {
         while ($level !== []) {
             $next = [];
             foreach ($level as $object) {
-                self::visit(self::inside($object), $seen, $next, 4);
+                self::visit($inside($object), $seen, $next, $arrays, $cut);
             }
             $level = $next;
         }
-        return array_values($seen);
     }
 
     /**
@@ -99,16 +140,39 @@ final class ObjectGraph
         return [$closure->getClosureThis(), ...array_values($closure->getClosureUsedVariables())];
     }
 
+    /** @return array<array-key, mixed> what $object holds, with the contents of PHP's own collections */
+    private static function held(object $object): array
+    {
+        $held = self::inside($object);
+        if ($object instanceof Closure) {
+            $held[] = (new ReflectionFunction($object))->getStaticVariables();
+        } elseif ($object instanceof WeakMap) {
+            foreach ($object as $key => $value) {
+                $held[] = $key;
+                $held[] = $value;
+            }
+        } elseif ($object instanceof SplObjectStorage) {
+            $held[] = $object->__serialize();   // its objects and their data, without moving its iterator
+        } elseif ($object instanceof ArrayObject || $object instanceof ArrayIterator) {
+            $held[] = $object->getArrayCopy();
+        }
+        return $held;
+    }
+
     /**
      * @param array<array-key, mixed> $values
      * @param array<int, object> $seen
      * @param list<object> $next
      */
-    private static function visit(array $values, array &$seen, array &$next, int $arrays): void
+    private static function visit(array $values, array &$seen, array &$next, int $arrays, bool &$cut): void
     {
         foreach ($values as $value) {
-            if (is_array($value) && $arrays > 0) {
-                self::visit($value, $seen, $next, $arrays - 1);
+            if (is_array($value)) {
+                if ($arrays > 0) {
+                    self::visit($value, $seen, $next, $arrays - 1, $cut);
+                } elseif ($value !== []) {
+                    $cut = true;
+                }
             } elseif (is_object($value) && !$value instanceof UnitEnum && !isset($seen[$id = spl_object_id($value)])) {
                 $seen[$id] = $value;
                 $next[] = $value;

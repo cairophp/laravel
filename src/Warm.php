@@ -4,15 +4,22 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use ArrayIterator;
+use ArrayObject;
 use Closure;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Cookie\CookieJar;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\MaintenanceModeManager;
 use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Contracts\CallableDispatcher;
+use Illuminate\Routing\Contracts\ControllerDispatcher;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteAction;
@@ -21,8 +28,12 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Pluralizer;
 use ReflectionClass;
 use ReflectionProperty;
+use SplObjectStorage;
 use Symfony\Component\Finder\Finder;
+use Symfony\Component\HttpFoundation\Request as SymfonyRequest;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Throwable;
+use WeakMap;
 
 /**
  * What a thread does once, before its requests, so that no request does it.
@@ -37,6 +48,22 @@ final class Warm
 {
     /** The path of the request that warms the framework itself: one that no app has a page for. */
     public const NOWHERE = '/__cairo/warm';
+
+    /** What only holds other values, each of which keeps() looks at (ObjectGraph::beyond()). */
+    private const HOLDERS = [Closure::class, WeakMap::class, SplObjectStorage::class, ArrayObject::class, ArrayIterator::class];
+
+    /**
+     * The services of the framework's own that every request would build
+     * again after a warm request, and that hold the app's configuration
+     * and nothing of a request: the ones keeps() may keep. A list and not
+     * a rule, because a service of Laravel's can keep what a request did
+     * in an array (Vite, the assets of a page to preload): such a service
+     * is built again for every request, as it is without this list.
+     */
+    private const KEPT = [
+        'blade.compiler', 'redirect', ExceptionHandler::class, ResponseFactory::class,
+        MaintenanceModeManager::class, CallableDispatcher::class, ControllerDispatcher::class,
+    ];
 
     /** The services nearly every request asks the container for (the list Laravel Octane warms). */
     private const SERVICES = [
@@ -153,11 +180,14 @@ final class Warm
      *
      * Each has the header X-Cairo-Warm: 1, for an app that counts its
      * requests. Then the container is put back to hold what it held before,
-     * as Laravel ends a request's lifecycle, and what they left of their
-     * visitor in the services boot made is forgotten (forgetTheVisitor()).
-     * What a warm request left elsewhere (in a static, in a service that
-     * boot made) every world starts with: the paths are the app's choice,
-     * and are pages that any visitor gets.
+     * as Laravel ends a request's lifecycle, but for the services of the
+     * framework's own in KEPT that a warm request made and that hold
+     * nothing of a request (keeps()): those stay, as if boot had made them,
+     * so that no request makes them again. What they left of their visitor
+     * in the services boot made is forgotten (forgetTheVisitor()). What a
+     * warm request left elsewhere (in a static, in a service that boot
+     * made) every world starts with: the paths are the app's choice, and
+     * are pages that any visitor gets.
      *
      * @param list<string> $paths
      * @return list<string> a line for each path that was not answered well
@@ -172,6 +202,10 @@ final class Warm
         }
         $instances = new ReflectionProperty(Container::class, 'instances');
         $before = $instances->getValue($app);
+        $booted = [];
+        foreach (ObjectGraph::of($app) as $object) {
+            $booted[spl_object_id($object)] = $object;
+        }
         $kernel = $app->make(Kernel::class);
         $failed = [];
         foreach ($paths as $path) {
@@ -189,8 +223,10 @@ final class Warm
             }
         }
         $after = $instances->getValue($app);
-        foreach (array_keys(array_diff_key($after, $before)) as $abstract) {
-            $app->forgetInstance((string) $abstract);
+        foreach (array_diff_key($after, $before) as $abstract => $instance) {
+            if (!in_array($abstract, self::KEPT, true) || !self::keeps($instance, $booted)) {
+                $app->forgetInstance((string) $abstract);
+            }
         }
         foreach ($before as $abstract => $instance) {
             if (($after[$abstract] ?? null) !== $instance) {
@@ -202,6 +238,44 @@ final class Warm
         self::forgetTheVisitor($instances->getValue($app));
         Facade::clearResolvedInstances();
         return $failed;
+    }
+
+    /**
+     * Whether a service of KEPT that a warm request made stays for every
+     * request. The app can bind a class of its own to one of those names,
+     * or hand one what a request is about, so it stays only where it is
+     * an object of the framework's own, from which nothing that the warm
+     * requests made can be reached (apart from what boot made, which every
+     * world starts with anyway) but the framework's own objects, closures
+     * and PHP's own collections, whose contents are looked at too. Not a
+     * request, a response, a route, an exception or a model, which are a
+     * request's, and no object of the app's or a package's classes, which
+     * could hold what a request is about in any form.
+     *
+     * @param array<int, object> $booted the objects boot made, by spl_object_id()
+     */
+    private static function keeps(mixed $instance, array $booted): bool
+    {
+        if (!is_object($instance) || !self::framework($instance)) {
+            return false;
+        }
+        $made = ObjectGraph::beyond($instance, $booted);
+        if ($made === null) {
+            return false;
+        }
+        foreach ($made as $object) {
+            if (!in_array($object::class, self::HOLDERS, true) && !self::framework($object)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function framework(object $object): bool
+    {
+        return str_starts_with($object::class, 'Illuminate\\')
+            && !$object instanceof SymfonyRequest && !$object instanceof SymfonyResponse
+            && !$object instanceof Route && !$object instanceof Throwable && !$object instanceof Model;
     }
 
     /**
