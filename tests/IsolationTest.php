@@ -61,6 +61,18 @@ final class IsolationTest extends ServerCase
         self::assertSame(['user' => null], $this->json('/cairo-test/whoami'));
     }
 
+    public function testANewVisitorStartsNothingOfTheWarmRequestsVisitor(): void
+    {
+        $this->start('--in-flight=1', '--warm=/cairo-test/visitor');
+        $first = $this->json('/cairo-test/visitor');
+        $second = $this->json('/cairo-test/visitor');
+        // Each new visitor's session is its own.
+        self::assertNotSame($first['token'], $second['token']);
+        self::assertSame(40, strlen($first['token']));
+        self::assertSame(['warm' => null, 'queued' => false], array_diff_key($first, ['token' => 0]));
+        self::assertSame(['warm' => null, 'queued' => false], array_diff_key($second, ['token' => 0]));
+    }
+
     public function testAThreadAsksForAPageTheAppDoesNotHaveBeforeItServes(): void
     {
         $this->start('--in-flight=1', '--warm=/cairo-test/counted');

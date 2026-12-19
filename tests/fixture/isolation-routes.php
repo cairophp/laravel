@@ -9,6 +9,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\App;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
@@ -122,6 +123,16 @@ Route::get('/cairo-test/warmed', fn () => [
 // and what a warm request left in the app is where every request starts, not what the last one left.
 Route::get('/cairo-test/counted', fn () => ['count' => ++app('cairo-test.booted')->count]);
 Route::get('/cairo-test/fails', fn () => throw new RuntimeException('this page fails'));
+// A warm request's visitor is nobody else's: a new visitor starts a session of its own, with a
+// CSRF token of its own, and gets none of the cookies a warm request queued (Warm::forgetTheVisitor()).
+Route::get('/cairo-test/visitor', function () {
+    $seen = ['token' => csrf_token(), 'warm' => session('cairo-test.warm'), 'queued' => Cookie::hasQueued('cairo-test-warm')];
+    if (request()->hasHeader('X-Cairo-Warm')) {
+        session(['cairo-test.warm' => true]);
+        Cookie::queue('cairo-test-warm', 'yes');
+    }
+    return $seen;
+});
 // The requests a thread answered before it served, as the app saw them: each with its mark.
 Event::listen(Illuminate\Foundation\Http\Events\RequestHandled::class, static function ($handled): void {
     app('cairo-test.booted')->log[] = $handled->request->getPathInfo() . ' ' . $handled->request->headers->get('X-Cairo-Warm') . ' ' . $handled->response->getStatusCode();
