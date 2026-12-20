@@ -21,26 +21,17 @@ use Predis\Command\CommandInterface;
  * after client(), or after a pipeline, a transaction or a subscription
  * that was asked for as an object. A request that ends in the middle of
  * one has its client closed, not given to the next request.
+ *
+ * What a command does to its client is the client's watch to tell
+ * (ClientWatch): a command that changes the client for those after it (its
+ * database, its user, its name, its protocol) keeps it for the rest of the
+ * request, and it is closed when the request ends. A client with no watch
+ * is kept and closed so after any command.
  */
 final class PooledPredisConnection extends PredisConnection
 {
-    private const BEGINS = ['multi' => true, 'watch' => true, 'pubsubloop' => true, 'monitor' => true];
-    private const ENDS = ['exec' => true, 'discard' => true, 'unwatch' => true];
-
-    /**
-     * What changes the client for the commands after it (its database, its
-     * user, its name, its protocol): the request keeps that client for the
-     * rest of its commands, and it is closed when the request ends, not
-     * given to another with the change on it. CLIENT is one unless its
-     * subcommand only reads (CLIENT_READS).
-     */
-    private const CHANGES = ['select' => true, 'auth' => true, 'client' => true, 'hello' => true, 'swapdb' => true];
-
-    /**
-     * The subcommands of CLIENT that only read. Every other one counts as a
-     * change, one that a newer Redis adds too.
-     */
-    private const CLIENT_READS = ['id' => true, 'info' => true, 'list' => true, 'getname' => true, 'getredir' => true, 'trackinginfo' => true, 'help' => true];
+    /** What a request asks for as an object and uses over several commands. */
+    private const KEEPS = ['pubsubloop' => true, 'monitor' => true];
 
     /** The request that changed its client: nothing it ends gives the client back. */
     private int $changed = self::NOBODY;
@@ -68,9 +59,14 @@ final class PooledPredisConnection extends PredisConnection
 
     public function command($method, array $parameters = [])
     {
-        [$name, $arguments] = self::sent($method, $parameters);
+        $name = strtolower($method);
         $request = Context::current()->requestId;
         $client = $this->pool->get();
+        $watch = ClientWatch::of($client);
+        $wasOpen = $watch?->open() ?? false;
+        if ($watch !== null) {
+            self::raw($name, $parameters, $watch);
+        }
         // Laravel's command() reads the client from this connection, which the tasks of a
         // request share: no other fiber of the thread runs between here and there. Before
         // Cairo's time slices none could.
@@ -81,12 +77,14 @@ final class PooledPredisConnection extends PredisConnection
         try {
             return parent::command($method, $parameters);
         } finally {
-            if (self::changes($name, $arguments)) {
+            if ($watch === null || $watch->changed) {
+                // The request keeps that client for the rest of its commands, and it is
+                // closed when the request ends, not given to another with the change on it.
                 $this->changed = $request;
                 $this->begun($request);
-            } elseif (isset(self::BEGINS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($arguments))) {
+            } elseif ($watch->open() || isset(self::KEEPS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
                 $this->begun($request);
-            } elseif (isset(self::ENDS[$name]) && $this->changed !== $request) {
+            } elseif ($wasOpen && $this->changed !== $request) {
                 $this->midway = self::NOBODY;
             }
             if ($this->keptBy !== $request && $this->midway !== $request) {
@@ -107,35 +105,22 @@ final class PooledPredisConnection extends PredisConnection
     }
 
     /**
-     * The command that the server gets, in lower case, and its arguments:
-     * executeRaw() and executeCommand() send the one they are given, which
-     * keeps or changes its client as the same command sent by its name does.
+     * Tells the watch of the command that executeRaw() and executeCommand()
+     * send: it is the one they are given, and passes no processor of the
+     * client's. One that cannot be read here may be any.
      *
      * @param array<array-key, mixed> $parameters
-     * @return array{0: string, 1: array<array-key, mixed>}
      */
-    private static function sent(string $method, array $parameters): array
+    private static function raw(string $name, array $parameters, ClientWatch $watch): void
     {
-        $name = strtolower($method);
-        $given = $parameters[0] ?? null;
-        if ($name === 'executeraw' && is_array($given) && $given !== []) {
-            $given = array_values($given);
-            return [strtolower((string) array_shift($given)), $given];
+        if ($name === 'executeraw') {
+            $given = $parameters[0] ?? $parameters['arguments'] ?? null;
+            $id = is_array($given) ? array_shift($given) : null;
+            is_string($id) ? $watch->saw($id, $given) : $watch->unread();
+        } elseif ($name === 'executecommand') {
+            $given = $parameters[0] ?? $parameters['command'] ?? null;
+            $given instanceof CommandInterface ? $watch->saw($given->getId(), $given->getArguments()) : $watch->unread();
         }
-        if ($name === 'executecommand' && $given instanceof CommandInterface) {
-            return [strtolower($given->getId()), $given->getArguments()];
-        }
-        return [$name, $parameters];
-    }
-
-    /** @param array<array-key, mixed> $arguments */
-    private static function changes(string $name, array $arguments): bool
-    {
-        if ($name !== 'client') {
-            return isset(self::CHANGES[$name]);
-        }
-        $asked = $arguments[0] ?? null;
-        return !is_string($asked) || !isset(self::CLIENT_READS[strtolower($asked)]);
     }
 
     /** @param array<array-key, mixed> $parameters */
