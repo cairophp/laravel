@@ -205,9 +205,11 @@ changes nothing: only where the PDO and the Predis client under them come from.
 A Redis command takes a client and gives it back, under either setting. What goes on over
 several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCARD` or
 `UNWATCH`, and for the rest of the request after `client()`. A command that changes the client
-for what comes after it (`SELECT`, `AUTH`, `CLIENT`, `HELLO`, `SWAPDB`) keeps it for the rest of
-the request too, and it is closed when the request ends: the next request never finds another
-request's database or user on its client.
+for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, and `CLIENT` unless it only reads,
+as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
+it is closed when the request ends: the next request never finds another request's database,
+user or name on its client. A command sent with `executeRaw()` counts as the same command sent
+by its name.
 
 When every connection of a pool is out, a request waits for one, and only its fiber waits. A
 transaction that a request left open is rolled back when its connection goes back. A request

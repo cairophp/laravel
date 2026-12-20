@@ -8,6 +8,7 @@ use Cairo\Context;
 use Cairo\Pool;
 use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
+use Predis\Command\CommandInterface;
 
 /**
  * Laravel's Predis connection over a pool of the thread's clients, as a
@@ -30,9 +31,16 @@ final class PooledPredisConnection extends PredisConnection
      * What changes the client for the commands after it (its database, its
      * user, its name, its protocol): the request keeps that client for the
      * rest of its commands, and it is closed when the request ends, not
-     * given to another with the change on it.
+     * given to another with the change on it. CLIENT is one unless its
+     * subcommand only reads (CLIENT_READS).
      */
     private const CHANGES = ['select' => true, 'auth' => true, 'client' => true, 'hello' => true, 'swapdb' => true];
+
+    /**
+     * The subcommands of CLIENT that only read. Every other one counts as a
+     * change, one that a newer Redis adds too.
+     */
+    private const CLIENT_READS = ['id' => true, 'info' => true, 'list' => true, 'getname' => true, 'getredir' => true, 'trackinginfo' => true, 'help' => true];
 
     /** The request that changed its client: nothing it ends gives the client back. */
     private int $changed = self::NOBODY;
@@ -60,7 +68,7 @@ final class PooledPredisConnection extends PredisConnection
 
     public function command($method, array $parameters = [])
     {
-        $name = strtolower($method);
+        [$name, $arguments] = self::sent($method, $parameters);
         $request = Context::current()->requestId;
         $client = $this->pool->get();
         // Laravel's command() reads the client from this connection, which the tasks of a
@@ -73,10 +81,10 @@ final class PooledPredisConnection extends PredisConnection
         try {
             return parent::command($method, $parameters);
         } finally {
-            if (isset(self::CHANGES[$name])) {
+            if (self::changes($name, $arguments)) {
                 $this->changed = $request;
                 $this->begun($request);
-            } elseif (isset(self::BEGINS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
+            } elseif (isset(self::BEGINS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($arguments))) {
                 $this->begun($request);
             } elseif (isset(self::ENDS[$name]) && $this->changed !== $request) {
                 $this->midway = self::NOBODY;
@@ -96,6 +104,38 @@ final class PooledPredisConnection extends PredisConnection
             $this->midway = self::NOBODY;
             $this->pool->discard();
         }
+    }
+
+    /**
+     * The command that the server gets, in lower case, and its arguments:
+     * executeRaw() and executeCommand() send the one they are given, which
+     * keeps or changes its client as the same command sent by its name does.
+     *
+     * @param array<array-key, mixed> $parameters
+     * @return array{0: string, 1: array<array-key, mixed>}
+     */
+    private static function sent(string $method, array $parameters): array
+    {
+        $name = strtolower($method);
+        $given = $parameters[0] ?? null;
+        if ($name === 'executeraw' && is_array($given) && $given !== []) {
+            $given = array_values($given);
+            return [strtolower((string) array_shift($given)), $given];
+        }
+        if ($name === 'executecommand' && $given instanceof CommandInterface) {
+            return [strtolower($given->getId()), $given->getArguments()];
+        }
+        return [$name, $parameters];
+    }
+
+    /** @param array<array-key, mixed> $arguments */
+    private static function changes(string $name, array $arguments): bool
+    {
+        if ($name !== 'client') {
+            return isset(self::CHANGES[$name]);
+        }
+        $asked = $arguments[0] ?? null;
+        return !is_string($asked) || !isset(self::CLIENT_READS[strtolower($asked)]);
     }
 
     /** @param array<array-key, mixed> $parameters */

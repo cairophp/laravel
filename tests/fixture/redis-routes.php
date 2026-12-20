@@ -86,3 +86,26 @@ Route::get('/cairo-test/redis/moved', function () use ($redis) {
     $redis()->set('cairo:moved', 'in 14');
     return ['value' => $redis()->get('cairo:moved')];
 });
+
+// The same move, sent as a raw command.
+Route::get('/cairo-test/redis/moved-raw', function () use ($redis) {
+    $redis()->executeRaw(['SELECT', '14']);
+    $redis()->set('cairo:moved-raw', 'in 14');
+    return ['value' => $redis()->get('cairo:moved-raw')];
+});
+
+// A request that names its client.
+Route::get('/cairo-test/redis/named', function () use ($redis) {
+    $redis()->command('client', ['SETNAME', 'cairo-test']);
+    return ['name' => $redis()->command('client', ['GETNAME'])];
+});
+
+Route::get('/cairo-test/redis/name', fn () => ['name' => $redis()->command('client', ['GETNAME'])]);
+
+// CLIENT's questions with a pause between them: they change nothing of the client.
+Route::get('/cairo-test/redis/asked/{ms}', function (int $ms) use ($redis) {
+    $first = (int) $redis()->command('client', ['ID']);
+    $redis()->command('client', ['info']);
+    usleep($ms * 1000);
+    return ['first' => $first, 'second' => (int) $redis()->command('client', ['id'])];
+});

@@ -78,6 +78,37 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/moved'));
     }
 
+    /** The same for a SELECT that executeRaw() sent. */
+    public function testAClientThatARawCommandChangedIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['value' => 'in 14'], $this->json('/cairo-test/redis/moved-raw'));
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/moved-raw'));
+    }
+
+    public function testAClientThatARequestNamedIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['name' => 'cairo-test'], $this->json('/cairo-test/redis/named'));
+        // The only client the pool may open: the next request's has the name of a new one.
+        self::assertNotSame('cairo-test', $this->json('/cairo-test/redis/name')['name']);
+    }
+
+    /** CLIENT ID, INFO and the like read: the request keeps no client for them, and none is closed. */
+    public function testAQuestionAboutTheClientKeepsNoClient(): void
+    {
+        $this->serve(2);
+        $start = microtime(true);
+        $answers = $this->all(array_fill(0, 8, '/cairo-test/redis/asked/300'));
+        $took = microtime(true) - $start;
+        $clients = array_unique([...array_column($answers, 'first'), ...array_column($answers, 'second')]);
+        self::assertLessThanOrEqual(2, count($clients), 'the pool opened new clients after CLIENT ID');
+        self::assertLessThan(0.9, $took, sprintf('took %.2fs: requests kept their client during their pause', $took));
+        $this->assertAllBack(2);
+        // The clients that answered are the pool's still.
+        self::assertContains($this->json('/cairo-test/redis/asked/0')['first'], $clients);
+    }
+
     private function serve(int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
