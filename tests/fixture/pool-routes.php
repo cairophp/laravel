@@ -18,7 +18,7 @@ config(['database.connections.pooled' => [
     'database' => getenv('CAIRO_LARAVEL_TEST_DB_DATABASE'),
     'username' => getenv('CAIRO_LARAVEL_TEST_DB_USERNAME') ?: 'root',
     'password' => (string) getenv('CAIRO_LARAVEL_TEST_DB_PASSWORD'),
-    'charset' => 'utf8mb4',
+    'charset' => getenv('CAIRO_LARAVEL_TEST_DB_DRIVER') === 'pgsql' ? 'utf8' : 'utf8mb4',
     'prefix' => '',
     'pool' => json_decode(getenv('CAIRO_LARAVEL_TEST_POOL') ?: '[]', true),
 ]]);
