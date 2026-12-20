@@ -109,6 +109,83 @@ final class RedisPoolTest extends ServerCase
         self::assertContains($this->json('/cairo-test/redis/asked/0')['first'], $clients);
     }
 
+    /**
+     * A change of the client inside the callback of a pipeline or a transaction, sent raw
+     * with the argument's name, or made on the client that client() hands out.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('moves')]
+    public function testAClientMovedOutOfSightIsNotGivenOn(string $path, string $key): void
+    {
+        $this->serve(1, '--in-flight=1');
+        $this->json($path);
+        // The only client the pool may open: the next request's is in the connection's database.
+        self::assertSame(['value' => null], $this->json("/cairo-test/redis/get/{$key}"));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function moves(): array
+    {
+        return [
+            'pipeline' => ['/cairo-test/redis/moved-in/pipeline', 'moved-in-pipeline'],
+            'transaction' => ['/cairo-test/redis/moved-in/transaction', 'moved-in-transaction'],
+            'raw, named argument' => ['/cairo-test/redis/moved-raw-named', 'moved-raw-named'],
+            'client()' => ['/cairo-test/redis/moved-bare', 'moved-bare'],
+        ];
+    }
+
+    /** CLIENT's subcommand is the first argument that is sent, whatever its key. */
+    public function testASubcommandIsReadInTheOrderItIsSentIn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['name' => 'LIST'], $this->json('/cairo-test/redis/named-out-of-order'));
+        self::assertNotSame('LIST', $this->json('/cairo-test/redis/name')['name']);
+    }
+
+    public function testAClientThatListensIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/listened'));
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/nothing'));
+    }
+
+    public function testATransactionLeftOpenInAPipelineEndsWithItsRequest(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/left-open-in-pipeline/1'));
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/open-pipe:1'));
+        self::assertSame(['first', 'second', 'value'], array_keys($this->json('/cairo-test/redis/ids/7/0')));
+    }
+
+    /** UNWATCH inside MULTI ends nothing: the client stays its transaction's until EXEC. */
+    public function testAnUnwatchInsideATransactionKeepsItsClient(): void
+    {
+        $this->serve(1);
+        $paths = [];
+        foreach (range(1, 3) as $i) {
+            $paths[] = "/cairo-test/redis/multi-unwatch/{$i}";
+            $paths[] = "/cairo-test/redis/ids/{$i}/20";
+        }
+        foreach ($this->all($paths) as $n => $answer) {
+            $i = intdiv($n, 2) + 1;
+            if ($n % 2 === 0) {
+                self::assertSame(['incr' => $i + 1, 'value' => $i + 1], $answer);
+            } else {
+                self::assertGreaterThan(0, $answer['first'], 'a command went into the transaction of another request');
+                self::assertGreaterThan(0, $answer['second'], 'a command went into the transaction of another request');
+            }
+        }
+        $this->assertAllBack(1);
+    }
+
+    /** A callback that changes nothing gives its client back as it was: the pool opens no other. */
+    public function testACallbackThatChangesNothingKeepsThePoolsClient(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        $client = $this->json('/cairo-test/redis/asked/0')['first'];
+        self::assertSame(['transaction' => 11, 'pipeline' => 12], $this->json('/cairo-test/redis/callback/1'));
+        self::assertSame($client, $this->json('/cairo-test/redis/asked/0')['first']);
+    }
+
     private function serve(int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {

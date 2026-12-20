@@ -109,3 +109,58 @@ Route::get('/cairo-test/redis/asked/{ms}', function (int $ms) use ($redis) {
     usleep($ms * 1000);
     return ['first' => $first, 'second' => (int) $redis()->command('client', ['id'])];
 });
+
+// The same move inside the callback of a pipeline and of a transaction.
+Route::get('/cairo-test/redis/moved-in/{how}', function (string $how) use ($redis) {
+    $redis()->{$how}(function ($queue) use ($how): void {
+        $queue->select(14);
+        $queue->set("cairo:moved-in-{$how}", 'in 14');
+    });
+    return ['ok' => true];
+});
+
+// The same move, sent raw with the argument's name.
+Route::get('/cairo-test/redis/moved-raw-named', function () use ($redis) {
+    $redis()->executeRaw(arguments: ['SELECT', '14']);
+    return ['value' => $redis()->set('cairo:moved-raw-named', 'in 14') !== null];
+});
+
+// The same move on the client itself, which the request has for its own.
+Route::get('/cairo-test/redis/moved-bare', function () use ($redis) {
+    $client = $redis()->client();
+    $client->select(14);
+    $client->set('cairo:moved-bare', 'in 14');
+    return ['value' => $client->get('cairo:moved-bare')];
+});
+
+// A name given with arguments whose keys are not in the order they are sent in.
+Route::get('/cairo-test/redis/named-out-of-order', function () use ($redis) {
+    $redis()->command('client', [1 => 'SETNAME', 0 => 'LIST']);
+    return ['name' => $redis()->command('client', ['GETNAME'])];
+});
+
+// A client that only listens from here on, by a raw command.
+Route::get('/cairo-test/redis/listened', function () use ($redis) {
+    $redis()->executeRaw(['SUBSCRIBE', 'cairo-test']);
+    return ['ok' => true];
+});
+
+// A MULTI that a pipeline's callback began and did not end.
+Route::get('/cairo-test/redis/left-open-in-pipeline/{i}', function (int $i) use ($redis) {
+    $redis()->pipeline(function ($pipe) use ($i): void {
+        $pipe->multi();
+        $pipe->set("cairo:open-pipe:{$i}", $i);
+    });
+    return ['ok' => true];
+});
+
+// UNWATCH inside MULTI is queued: the transaction goes on, with a pause in the middle.
+Route::get('/cairo-test/redis/multi-unwatch/{i}', function (int $i) use ($redis) {
+    $redis()->multi();
+    $redis()->unwatch();
+    usleep(100_000);
+    $redis()->set("cairo:multi:{$i}", $i);
+    $redis()->incr("cairo:multi:{$i}");
+    $done = $redis()->exec();
+    return ['incr' => $done[2], 'value' => (int) $redis()->get("cairo:multi:{$i}")];
+});

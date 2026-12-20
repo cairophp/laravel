@@ -208,8 +208,16 @@ several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCAR
 for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
 it is closed when the request ends: the next request never finds another request's database,
-user or name on its client. A command sent with `executeRaw()` counts as the same command sent
-by its name.
+user or name on its client. A command sent with `executeRaw()` or `executeCommand()` counts as
+the same command sent by its name, and so does one in the callback of a pipeline or a
+transaction, and one sent on the client that `client()` returns: each client's commands are
+watched where Predis makes them (its command processor, where a key prefix is put on too). A
+client that only listens (`SUBSCRIBE`) or that was sent `RESET` or `QUIT` is closed as well, and
+`UNWATCH` inside `MULTI` ends nothing. What is not seen is a command that passes no such place:
+a raw command or a command object built by hand that is sent on the client of `client()`, or
+handed to a pipeline or a transaction inside its callback (`$pipe->executeCommand(...)`). Code
+that changes its client that way calls `disconnect()` on that Predis client when it is done,
+and Predis connects it again as the connection is configured.
 
 When every connection of a pool is out, a request waits for one, and only its fiber waits. A
 transaction that a request left open is rolled back when its connection goes back. A request

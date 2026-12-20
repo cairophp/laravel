@@ -1,0 +1,145 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cairo\Laravel\Redis;
+
+use Predis\ClientInterface;
+use Predis\Command\CommandInterface;
+use Predis\Command\Factory;
+use Predis\Command\Processor\ProcessorInterface;
+
+/**
+ * What the commands of a Predis client did to it, for the pool that gives
+ * it to the next request. It is the client's command processor, Predis' own
+ * place for what every command passes (a key prefix is one, and stays the
+ * next in line): a command made by its name passes it wherever it is made,
+ * in the callback of a pipeline or a transaction as well. A raw command or
+ * a command object that the connection is handed passes no processor, so
+ * the connection tells of it (saw()).
+ *
+ * It notes a command when it is made, sent or not: a client that is not
+ * given on for nothing costs a connection, and nothing else.
+ */
+final class ClientWatch implements ProcessorInterface
+{
+    private const CHANGES = 1;
+    private const CLIENT = 2;
+    private const MULTI = 3;
+    private const WATCH = 4;
+    private const UNWATCH = 5;
+    private const ENDS = 6;
+
+    /**
+     * The commands that say something of the client, by Predis' name for
+     * them. A change is one for the commands after it: the database, the
+     * user, the name, the protocol, or a client that only listens from then on.
+     */
+    private const NOTED = [
+        'SELECT' => self::CHANGES, 'AUTH' => self::CHANGES, 'HELLO' => self::CHANGES, 'SWAPDB' => self::CHANGES,
+        'RESET' => self::CHANGES, 'QUIT' => self::CHANGES, 'MONITOR' => self::CHANGES,
+        'SUBSCRIBE' => self::CHANGES, 'PSUBSCRIBE' => self::CHANGES, 'SSUBSCRIBE' => self::CHANGES,
+        'SYNC' => self::CHANGES, 'PSYNC' => self::CHANGES,
+        'CLIENT' => self::CLIENT,
+        'MULTI' => self::MULTI, 'WATCH' => self::WATCH, 'UNWATCH' => self::UNWATCH,
+        'EXEC' => self::ENDS, 'DISCARD' => self::ENDS,
+    ];
+
+    /**
+     * The subcommands of CLIENT that only read. Every other one counts as a
+     * change, one that a newer Redis adds too.
+     */
+    private const CLIENT_READS = ['id' => true, 'info' => true, 'list' => true, 'getname' => true, 'getredir' => true, 'trackinginfo' => true, 'help' => true];
+
+    /** The client is not one for another request any more. */
+    public bool $changed = false;
+
+    private bool $multi = false;
+
+    private bool $watching = false;
+
+    private function __construct(private readonly ?ProcessorInterface $next)
+    {
+    }
+
+    /**
+     * Watches the commands of a client from here on. Not those of a command
+     * factory that has no place for a processor, or that another client
+     * shares and is watched through already.
+     */
+    public static function on(ClientInterface $client): void
+    {
+        $factory = $client->getCommandFactory();
+        if ($factory instanceof Factory && !$factory->getProcessor() instanceof self) {
+            $factory->setProcessor(new self($factory->getProcessor()));
+        }
+    }
+
+    /** The watch of a client's commands, or none: such a client is given to nobody else. */
+    public static function of(ClientInterface $client): ?self
+    {
+        $factory = $client->getCommandFactory();
+        $watch = $factory instanceof Factory ? $factory->getProcessor() : null;
+        return $watch instanceof self ? $watch : null;
+    }
+
+    public function process(CommandInterface $command)
+    {
+        $kind = self::NOTED[$command->getId()] ?? 0;
+        if ($kind !== 0) {
+            $this->note($kind, $command->getArguments());
+        }
+        $this->next?->process($command);
+    }
+
+    /**
+     * A command that the client is about to be sent and that passes no
+     * processor.
+     *
+     * @param array<array-key, mixed> $arguments in the order they are sent in
+     */
+    public function saw(string $id, array $arguments): void
+    {
+        $this->note(self::NOTED[strtoupper($id)] ?? 0, $arguments);
+    }
+
+    /** @param array<array-key, mixed> $arguments */
+    private function note(int $kind, array $arguments): void
+    {
+        switch ($kind) {
+            case self::CHANGES:
+                $this->changed = true;
+                break;
+            case self::CLIENT:
+                // The first that is sent, whatever its key: Predis sends the arguments in their order.
+                $asked = reset($arguments);
+                $this->changed = $this->changed || !is_string($asked) || !isset(self::CLIENT_READS[strtolower($asked)]);
+                break;
+            case self::MULTI:
+                $this->multi = true;
+                break;
+            case self::WATCH:
+                $this->watching = true;
+                break;
+            case self::UNWATCH:
+                // Inside MULTI it is queued, and the keys are let go of by the EXEC that runs it.
+                $this->watching = $this->watching && $this->multi;
+                break;
+            case self::ENDS:
+                $this->multi = $this->watching = false;
+                break;
+        }
+    }
+
+    /** A command that could not be read: it may have been any. */
+    public function unread(): void
+    {
+        $this->changed = true;
+    }
+
+    /** A MULTI or a WATCH is under way on the client. */
+    public function open(): bool
+    {
+        return $this->multi || $this->watching;
+    }
+}
