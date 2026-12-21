@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cairo\Laravel\Tests;
 
 use PHPUnit\Framework\Attributes\Group;
+use Symfony\Component\Process\Process;
 
 /**
  * phpredis connections that a request takes itself (tests/fixture/redis-routes.php),
@@ -43,6 +44,28 @@ final class PhpRedisTest extends ServerCase
         $said = self::$server->getOutput() . self::$server->getErrorOutput();
         self::assertStringContainsString('the phpredis connection \\"persistent\\" asks for a persistent socket', $said);
         self::assertStringNotContainsString('the phpredis connection \\"pooled\\"', $said);
+    }
+
+    /** A kept phpredis connection with no connector, which nothing can give each request a client of, stops the server at boot. */
+    public function testAKeptConnectionWithoutAConnectorIsRefused(): void
+    {
+        $app = getenv('CAIRO_LARAVEL_TEST_APP');
+        $binary = getenv('CAIRO_BINARY');
+        if (!$app || !$binary || !getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
+            self::markTestSkipped('set CAIRO_LARAVEL_TEST_APP, CAIRO_BINARY and CAIRO_LARAVEL_TEST_REDIS_HOST');
+        }
+        if ((new Process([$binary, 'php', '-r', 'exit(extension_loaded("redis") ? 0 : 1);']))->run() !== 0) {
+            self::markTestSkipped('the cairo binary\'s PHP has no phpredis');
+        }
+        $server = new Process(
+            [PHP_BINARY, 'artisan', 'cairo:serve', '--port=' . self::freePort(), '--threads=1', "--binary={$binary}"],
+            $app,
+            ['CAIRO_LARAVEL_TEST_REDIS_CLIENT' => 'phpredis', 'CAIRO_LARAVEL_TEST_PHPREDIS_BARE' => '1']
+        );
+        $server->setTimeout(60);
+        self::assertNotSame(0, $server->run());
+        // As Laravel renders the exception: plain, or inside its HTML error page with the quotes escaped.
+        self::assertMatchesRegularExpression('/The phpredis connection \S{1,8}bare\S{1,8} that the app keeps was made without a connector/', $server->getOutput() . $server->getErrorOutput());
     }
 
     private function serve(): void

@@ -240,7 +240,12 @@ as the config says, and the log names the connection and the command, once for e
 that boots. A Predis connection with the pools off is closed after boot and connects again in
 each request. A phpredis one is closed too, and when a request starts it gets a client of the
 request's own from Laravel's connector: phpredis keeps its socket in C, where every request of
-a thread would find the same one.
+a thread would find the same one. That client connects as the request starts, whether the
+request uses it or not (phpredis has no client that connects on its first command), so every
+request of such an app pays a connect. A phpredis connection made by hand, without a
+connector, that the app keeps stops it at boot, with its name: nothing could give its
+requests a client of their own. So does a kept Predis connection whose boot-time database,
+name or login cannot be carried to a pool.
 
 A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
 names a number, and opens one only when every open one is in use: an app whose requests each

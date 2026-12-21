@@ -10,6 +10,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
 use Illuminate\Redis\Connections\Connection as RedisConnection;
 use Illuminate\Redis\Connections\PhpRedisConnection;
+use RuntimeException;
 
 /**
  * One booted app for all the requests of a PHP thread.
@@ -77,6 +78,13 @@ final class SharedApp
                 // Predis's own client closes its socket, which it opens again on the next command.
                 $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();
                 if ($object instanceof PhpRedisConnection) {
+                    // Without a connector, nothing can give its requests a client of their own.
+                    if ((fn (): bool => $this->connector === null)->call($object)) {
+                        throw new RuntimeException(sprintf(
+                            'The phpredis connection "%s" that the app keeps was made without a connector, so its requests would share one client: take it from Laravel\'s Redis manager (Redis::connection())',
+                            (string) $object->getName()
+                        ));
+                    }
                     $phpRedis[] = $object;
                 }
             }
@@ -102,9 +110,7 @@ final class SharedApp
     {
         foreach ($this->phpRedis as $connection) {
             (function (): void {
-                if ($this->connector !== null) {
-                    $this->client = ($this->connector)();
-                }
+                $this->client = ($this->connector)();   // closeConnections() refused one without
             })->call($connection);
         }
     }

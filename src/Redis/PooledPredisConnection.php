@@ -10,6 +10,7 @@ use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
 use Predis\ClientInterface;
 use Predis\Command\CommandInterface;
+use RuntimeException;
 
 /**
  * Laravel's Predis connection over a pool of the thread's clients, as a
@@ -68,11 +69,15 @@ final class PooledPredisConnection extends PredisConnection
      * becomes the connection's own config, whose pool makes every client so,
      * and boot's client is closed. Returns the name of a command that changed
      * the client otherwise, which no config can say, or null.
+     *
+     * @throws RuntimeException where no pool can be made for that config
+     * (Pools::of() takes none whose config does not serialize): the app does
+     * not boot, rather than serve its requests with what the config says
      */
     public function carryBoot(): ?string
     {
         $watch = $this->client instanceof ClientInterface ? ClientWatch::of($this->client) : null;
-        if ($watch === null || !$watch->changed || $this->poolFor === null) {
+        if ($watch === null || !$watch->changed) {
             return null;
         }
         $config = $this->poolConfig;
@@ -85,9 +90,13 @@ final class PooledPredisConnection extends PredisConnection
         if ($watch->auth !== null) {
             [$config['username'], $config['password']] = $watch->auth;
         }
-        $pool = ($this->poolFor)($config);
+        $pool = $this->poolFor !== null ? ($this->poolFor)($config) : null;
         if ($pool === null) {
-            return $watch->other;
+            // Its requests' clients would not be in that database, with that name or as that user.
+            throw new RuntimeException(sprintf(
+                'The Redis connection "%s" was given a database, a name or a login while the app booted, which cannot be carried to its requests\' clients: set them in its config (config/database.php)',
+                (string) $this->getName()
+            ));
         }
         $this->pool->discard();
         $this->pool = $pool;

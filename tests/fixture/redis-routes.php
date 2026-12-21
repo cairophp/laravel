@@ -226,6 +226,11 @@ Route::get('/cairo-test/redis/cut', function () use ($redis) {
 if (config('database.redis.client') === 'phpredis' && extension_loaded('redis')) {
     // In its own options, which Laravel's connector reads last: a new app's shared options say 'persistent' => false.
     config(['database.redis.persistent' => config('database.redis.pooled') + ['options' => ['persistent' => true, 'persistent_id' => 'cairo-test']]]);
+    // CAIRO_LARAVEL_TEST_PHPREDIS_BARE: a phpredis connection made by hand, with no connector, that an object keeps.
+    if (getenv('CAIRO_LARAVEL_TEST_PHPREDIS_BARE')) {
+        $bare = (new Illuminate\Redis\Connections\PhpRedisConnection(new \Redis()))->setName('bare');
+        Route::get('/cairo-test/phpredis/bare', fn () => ['class' => $bare::class]);
+    }
     Route::get('/cairo-test/phpredis/{name}/{how}/{ms}', function (string $name, string $how, int $ms) {
         if ($how === 'late') {
             usleep(100_000);   // after the request beside it began its pause
