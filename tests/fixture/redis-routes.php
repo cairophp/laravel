@@ -220,6 +220,12 @@ Route::get('/cairo-test/redis/cut', function () use ($redis) {
     return ['ok' => true];
 });
 
+// The rest is for tests/RedisKeptTest.php, which sets CAIRO_LARAVEL_TEST_REDIS_KEPT: the pool
+// of a connection that boot took would be one more in what the other tests count.
+if (!getenv('CAIRO_LARAVEL_TEST_REDIS_KEPT')) {
+    return;
+}
+
 // A connection that boot took and an object keeps for every request, as a package's
 // service does when its provider resolves it in boot(). The routes file is loaded while
 // the app boots. CAIRO_LARAVEL_TEST_BOOT_MOVE has boot move it to database 14 and name

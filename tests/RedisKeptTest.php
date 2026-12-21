@@ -118,6 +118,7 @@ final class RedisKeptTest extends ServerCase
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {
             self::markTestSkipped('set CAIRO_LARAVEL_TEST_REDIS_HOST (a Redis server whose database 15 may be flushed)');
         }
+        $this->env['CAIRO_LARAVEL_TEST_REDIS_KEPT'] = '1';
         $this->start(...$options);
         if ($this->get('/cairo-test/redis/reset')[0] === 404) {
             self::markTestSkipped('the test app has no predis/predis');
