@@ -52,6 +52,15 @@ final class PooledPredisConnector implements Connector
                 if ($watch === null || $watch->changed || $watch->open()) {
                     throw new LogicException('its request changed it, or left a MULTI or a WATCH open');
                 }
+                if ($watch->watched) {
+                    // What the watch counts as the WATCH's end Redis may not have ended: an EXEC
+                    // before it in a pipeline, a DISCARD refused and returned (exceptions => false).
+                    $unwatched = $client->executeRaw(['UNWATCH']);
+                    if ($unwatched !== 'OK') {
+                        throw new LogicException("UNWATCH answered {$unwatched}");
+                    }
+                    $watch->watched = false;
+                }
             }
         );
         $pool = $poolFor($config);

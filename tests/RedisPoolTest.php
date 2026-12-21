@@ -179,6 +179,30 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
     }
 
+    /** An EXEC before a WATCH in one pipeline ends no WATCH: the client is given on unwatched. */
+    public function testAWatchAfterAnExecInAPipelineIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/pipeline-watch'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
+    }
+
+    /** A DISCARD that Redis refused and Predis returned (exceptions => false) ends no WATCH: the client is given on unwatched. */
+    public function testARefusedDiscardThatIsReturnedIsNotGivenOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['discard' => 'ERR DISCARD without MULTI'], $this->json('/cairo-test/redis/discard-returned'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx/quiet'));
+    }
+
+    /** A client whose UNWATCH is refused is dropped, not given on. */
+    public function testAClientWhoseUnwatchIsRefusedIsDropped(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        $watched = $this->json('/cairo-test/redis/unwatch-refused/watch')['id'];
+        self::assertNotSame($watched, $this->json('/cairo-test/redis/unwatch-refused/next')['id']);
+    }
+
     /** An EXEC that a pipeline's callback queued and never sent ends nothing: the MULTI goes on with the client. */
     public function testAnExecQueuedInAPipelineThatThrewEndsNothing(): void
     {
