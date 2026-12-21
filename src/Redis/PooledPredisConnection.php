@@ -8,7 +8,9 @@ use Cairo\Context;
 use Cairo\Pool;
 use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
+use Predis\ClientInterface;
 use Predis\Command\CommandInterface;
+use RuntimeException;
 
 /**
  * Laravel's Predis connection over a pool of the thread's clients, as a
@@ -41,13 +43,68 @@ final class PooledPredisConnection extends PredisConnection
     /** The request that keeps its client until it ends. */
     private int $keptBy = self::NOBODY;
 
-    /** The request that is in the middle of something on its client. */
-    private int $midway = self::NOBODY;
+    /**
+     * The fibers that are in the middle of something on their client, by
+     * their own context: the tasks of a request each have a client of their own.
+     *
+     * @var array<int, true>
+     */
+    private array $midway = [];
 
-    /** @param array<string, mixed> $config */
-    public function __construct(private readonly Pool $pool, array $config)
+    /** The key of a config that names the clients its pool makes (CLIENT SETNAME). */
+    public const NAME = 'cairo_client_name';
+
+    /**
+     * @param array<string, mixed> $poolConfig the connection's config (Laravel 13's PredisConnection keeps its own $config)
+     * @param (Closure(array<string, mixed>): ?Pool)|null $poolFor the pool of a config
+     */
+    public function __construct(private Pool $pool, private array $poolConfig, private readonly ?Closure $poolFor = null)
     {
-        parent::__construct(null, $config);
+        parent::__construct(null, $poolConfig);
+    }
+
+    /**
+     * Boot is over: what its commands made of this connection's client (the
+     * database of SELECT, the name of CLIENT SETNAME, the user of AUTH)
+     * becomes the connection's own config, whose pool makes every client so,
+     * and boot's client is closed. Returns the name of a command that changed
+     * the client otherwise, which no config can say, or null.
+     *
+     * @throws RuntimeException where no pool can be made for that config
+     * (Pools::of() takes none whose config does not serialize): the app does
+     * not boot, rather than serve its requests with what the config says
+     */
+    public function carryBoot(): ?string
+    {
+        $watch = $this->client instanceof ClientInterface ? ClientWatch::of($this->client) : null;
+        if ($watch === null || !$watch->changed) {
+            return null;
+        }
+        $config = $this->poolConfig;
+        if ($watch->database !== null) {
+            $config['database'] = $watch->database;
+        }
+        if ($watch->name !== null) {
+            $config[self::NAME] = $watch->name;
+        }
+        if ($watch->auth !== null) {
+            [$config['username'], $config['password']] = $watch->auth;
+        }
+        $pool = $this->poolFor !== null ? ($this->poolFor)($config) : null;
+        if ($pool === null) {
+            // Its requests' clients would not be in that database, with that name or as that user.
+            throw new RuntimeException(sprintf(
+                'The Redis connection "%s" was given a database, a name or a login while the app booted, which cannot be carried to its requests\' clients: set them in its config (config/database.php)',
+                (string) $this->getName()
+            ));
+        }
+        $this->pool->discard();
+        $this->pool = $pool;
+        $this->poolConfig = $config;
+        $this->client = null;
+        $this->changed = $this->keptBy = self::NOBODY;
+        $this->midway = [];
+        return $watch->other;
     }
 
     /** The request's own client, which it keeps from here on. */
@@ -74,21 +131,31 @@ final class PooledPredisConnection extends PredisConnection
             \Cairo\keepTurn();
         }
         $this->client = $client;
+        $fiber = spl_object_id(Context::own());
+        $came = false;
         try {
-            return parent::command($method, $parameters);
+            $answer = parent::command($method, $parameters);
+            $came = true;
+            return $answer;
         } finally {
+            if ($came) {
+                $watch?->done();
+            } else {
+                $watch?->failed();
+            }
             if ($watch === null || $watch->changed) {
                 // The request keeps that client for the rest of its commands, and it is
                 // closed when the request ends, not given to another with the change on it.
                 $this->changed = $request;
-                $this->begun($request);
+                $this->begun($fiber);
             } elseif ($watch->open() || isset(self::KEEPS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
-                $this->begun($request);
+                $this->begun($fiber);
             } elseif ($wasOpen && $this->changed !== $request) {
-                $this->midway = self::NOBODY;
+                unset($this->midway[$fiber]);
             }
-            if ($this->keptBy !== $request && $this->midway !== $request) {
-                $this->pool->put();
+            if ($this->keptBy !== $request && !isset($this->midway[$fiber])) {
+                // A command that the context's end cut off may have left a reply on the way.
+                Context::current()->err() !== null ? $this->pool->discard() : $this->pool->put();
             }
         }
     }
@@ -99,7 +166,7 @@ final class PooledPredisConnection extends PredisConnection
             parent::createSubscription($channels, $callback, $method);
         } finally {
             // A client that was subscribed is not one to send commands on.
-            $this->midway = self::NOBODY;
+            unset($this->midway[spl_object_id(Context::own())]);
             $this->pool->discard();
         }
     }
@@ -134,19 +201,20 @@ final class PooledPredisConnection extends PredisConnection
         return false;
     }
 
-    private function begun(int $request): void
+    private function begun(int $fiber): void
     {
-        if ($this->midway === $request) {
+        if (isset($this->midway[$fiber])) {
             return;
         }
-        $this->midway = $request;
+        $this->midway[$fiber] = true;
+        $request = Context::current()->requestId;
         // Runs before the pool takes the client back (last deferred, first run).
-        Context::defer(function () use ($request): void {
+        Context::defer(function () use ($fiber, $request): void {
             if ($this->changed === $request) {
                 $this->changed = self::NOBODY;
             }
-            if ($this->midway === $request) {
-                $this->midway = self::NOBODY;
+            if (isset($this->midway[$fiber])) {
+                unset($this->midway[$fiber]);
                 $this->pool->discard();
             }
         });

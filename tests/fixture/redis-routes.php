@@ -13,7 +13,7 @@ if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST') || !class_exists(Predis\Client::cla
 }
 
 config([
-    'database.redis.client' => 'predis',
+    'database.redis.client' => getenv('CAIRO_LARAVEL_TEST_REDIS_CLIENT') ?: 'predis',
     'database.redis.pooled' => [
         'host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'),
         'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379',
@@ -164,3 +164,167 @@ Route::get('/cairo-test/redis/multi-unwatch/{i}', function (int $i) use ($redis)
     $done = $redis()->exec();
     return ['incr' => $done[2], 'value' => (int) $redis()->get("cairo:multi:{$i}")];
 });
+
+// A DISCARD that Redis refuses (no MULTI) after a WATCH and a write of the watched
+// key: the WATCH goes on, and would abort the next transaction on that client.
+Route::get('/cairo-test/redis/discard-refused', function () use ($redis) {
+    $redis()->watch('cairo:watched');
+    $redis()->set('cairo:watched', 'changed');
+    try {
+        $redis()->discard();
+    } catch (Throwable) {
+    }
+    return ['ok' => true];
+});
+
+// A transaction on whatever client the pool gives: aborted where a WATCH was left on it.
+Route::get('/cairo-test/redis/tx', function () use ($redis) {
+    $redis()->multi();
+    $redis()->set('cairo:tx-ran', 'yes');
+    return ['aborted' => $redis()->exec() === null];
+});
+
+// MULTI from separate commands, and a pipeline whose callback queues the EXEC and throws.
+Route::get('/cairo-test/redis/pipeline-throws/{i}', function (int $i) use ($redis) {
+    $redis()->multi();
+    $redis()->set("cairo:pipe-throws:{$i}", $i);
+    try {
+        $redis()->pipeline(function ($pipe): void {
+            $pipe->exec();
+            throw new RuntimeException('the app\'s');
+        });
+    } catch (RuntimeException) {
+    }
+    return ['ok' => true];
+});
+
+// A fluent transaction left unexecuted, while a task of the same request runs a
+// transaction of its own on its own client.
+Route::get('/cairo-test/redis/two-fibers/{i}', function (int $i) use ($redis) {
+    $tx = $redis()->transaction();
+    $tx->set("cairo:first:{$i}", $i);
+    Cairo\await(Cairo\async(function () use ($redis, $i): void {
+        $redis()->multi();
+        $redis()->set("cairo:second:{$i}", $i);
+        $redis()->exec();
+    }));
+    return ['ok' => true];
+});
+
+// A command that its context's deadline cut off.
+Route::get('/cairo-test/redis/cut', function () use ($redis) {
+    try {
+        Cairo\Context::current()->withTimeout(0.05)->run(fn () => $redis()->blpop(['cairo:nothing'], 1));
+    } catch (Cairo\Context\DeadlineExceeded) {
+    }
+    return ['ok' => true];
+});
+
+// tests/PhpRedisTest.php, which sets CAIRO_LARAVEL_TEST_REDIS_CLIENT=phpredis: what a request
+// sees on a phpredis connection that it takes itself, "pooled" or "persistent" (its config asks
+// for pconnect), after a SELECT, a MULTI or a WATCH, and a pause.
+if (config('database.redis.client') === 'phpredis' && extension_loaded('redis')) {
+    // In its own options, which Laravel's connector reads last: a new app's shared options say 'persistent' => false.
+    config(['database.redis.persistent' => config('database.redis.pooled') + ['options' => ['persistent' => true, 'persistent_id' => 'cairo-test']]]);
+    // CAIRO_LARAVEL_TEST_PHPREDIS_BARE: a phpredis connection made by hand, with no connector, that an object keeps.
+    if (getenv('CAIRO_LARAVEL_TEST_PHPREDIS_BARE')) {
+        $bare = (new Illuminate\Redis\Connections\PhpRedisConnection(new \Redis()))->setName('bare');
+        Route::get('/cairo-test/phpredis/bare', fn () => ['class' => $bare::class]);
+    }
+    Route::get('/cairo-test/phpredis/{name}/{how}/{ms}', function (string $name, string $how, int $ms) {
+        if ($how === 'late') {
+            usleep(100_000);   // after the request beside it began its pause
+        }
+        if ($how === 'txn') {
+            // The clients of the requests before go back to phpredis once PHP frees them, which
+            // its cycle collector does when it runs: here, so that one would be at hand now.
+            gc_collect_cycles();
+        }
+        $c = Redis::connection($name);
+        $id = (int) $c->executeRaw(['CLIENT', 'ID']);
+        if ($how === 'leftwatch') {
+            $c->client()->watch('cairo:phpredis:watched');   // and the request ends with it
+            return ['id' => $id];
+        }
+        if ($how === 'touch') {
+            $c->set('cairo:phpredis:watched', (string) microtime(true));
+            return ['id' => $id];
+        }
+        if ($how === 'txn') {
+            $c->client()->multi();
+            $c->client()->set('cairo:phpredis:txn', 'y');
+            return ['id' => $id, 'exec' => $c->client()->exec()];
+        }
+        if ($how === 'select') {
+            $c->select(13);
+        } elseif ($how === 'multi') {
+            $c->client()->multi();
+            $c->client()->incr('cairo:phpredis:multi');
+        }
+        usleep($ms * 1000);
+        if ($how === 'multi') {
+            $c->client()->exec();
+        }
+        preg_match('/\bdb=(\d+)/', (string) $c->executeRaw(['CLIENT', 'INFO']), $db);
+        $c->set('cairo:phpredis:probe', 'x');
+        return ['id' => $id, 'db' => (int) ($db[1] ?? -1), 'get' => $c->get('cairo:phpredis:probe')];
+    });
+}
+
+// The rest is for tests/RedisKeptTest.php, which sets CAIRO_LARAVEL_TEST_REDIS_KEPT: the pool
+// of a connection that boot took would be one more in what the other tests count.
+if (!getenv('CAIRO_LARAVEL_TEST_REDIS_KEPT')) {
+    return;
+}
+
+// A connection that boot took and an object keeps for every request, as a package's
+// service does when its provider resolves it in boot(). The routes file is loaded while
+// the app boots. CAIRO_LARAVEL_TEST_BOOT_MOVE has boot move it to database 14 and name
+// it, CAIRO_LARAVEL_TEST_BOOT_AUTH log it in as a user of its own, and
+// CAIRO_LARAVEL_TEST_BOOT_HELLO send it HELLO.
+$kept = Redis::connection('pooled');
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_MOVE')) {
+    $kept->select(14);
+    // client() is Laravel's own method, which returns the Predis client: the command goes by name.
+    $kept->command('client', ['SETNAME', 'cairo-boot']);
+}
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_AUTH')) {
+    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+    $admin->executeRaw(['ACL', 'SETUSER', 'cairo-boot-user', 'on', '>cairo-boot-secret', '~*', '&*', '+@all']);
+    $admin->disconnect();
+    $kept->auth('cairo-boot-user', 'cairo-boot-secret');
+}
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_HELLO')) {
+    $kept->executeRaw(['HELLO', '2']);
+}
+Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
+
+// Its own value, set and read back over a pause: from which client, and is it its own?
+Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use ($kept) {
+    $kept->set("cairo:kept:{$i}", $i);
+    $first = (int) $kept->executeRaw(['CLIENT', 'ID']);
+    usleep($ms * 1000);
+    return ['first' => $first, 'value' => (int) $kept->get("cairo:kept:{$i}")];
+});
+
+// The database, the name and the user of the client a request's command goes to: on
+// the kept connection, and on the connection that the request resolves itself.
+$where = static function ($connection): array {
+    preg_match('/\bdb=(\d+)/', (string) $connection->executeRaw(['CLIENT', 'INFO']), $db);
+    return ['db' => (int) ($db[1] ?? -1), 'name' => $connection->executeRaw(['CLIENT', 'GETNAME']), 'user' => $connection->executeRaw(['ACL', 'WHOAMI'])];
+};
+Route::get('/cairo-test/redis/kept/where', fn () => $where($kept));
+Route::get('/cairo-test/redis/where', fn () => $where($redis()));
+
+// A phpredis connection that boot took and an object keeps, when the server's PHP has
+// phpredis: no pool takes it, so it is closed before the app is kept.
+if (extension_loaded('redis')) {
+    $phpredis = (new Illuminate\Redis\RedisManager(app(), 'phpredis', ['pooled' => config('database.redis.pooled')]))->connection('pooled');
+    $phpredis->set('cairo:phpredis:boot', 'boot');
+    Route::get('/cairo-test/redis/phpredis/ids/{i}/{ms}', function (int $i, int $ms) use ($phpredis) {
+        $phpredis->set("cairo:phpredis:{$i}", $i);
+        $first = (int) $phpredis->executeRaw(['CLIENT', 'ID']);
+        usleep($ms * 1000);
+        return ['class' => $phpredis::class, 'first' => $first, 'value' => (int) $phpredis->get("cairo:phpredis:{$i}")];
+    });
+}

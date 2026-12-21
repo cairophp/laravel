@@ -72,6 +72,16 @@ final class Runtime
             (new SetRequestForConsole())->bootstrap($laravel);
         });
         $laravel->booting(static fn () => self::withoutOctanesResets($laravel->make('config')));
+        // Connections come from pools of the thread, so no world owns one: from before the
+        // providers boot, so that a connection that a provider's boot() takes is a pooled one too.
+        $laravel->booting(static function () use ($laravel): void {
+            $settings = Settings::from((array) $laravel->make('config')->get('cairo', []), getenv());
+            if ($settings->pool !== 'off') {
+                Pools::install($laravel, $settings->pool, $settings->poolMax);
+            }
+            // A persistent phpredis socket would go from one request to the next with what it left.
+            Redis\PhpRedisConnector::install($laravel);
+        });
         $laravel->make(Kernel::class)->bootstrap();
         $laravel->loadDeferredProviders();
         // An app that Composer did not tell of this package gets its provider here.
@@ -79,10 +89,6 @@ final class Runtime
             $laravel->register(CairoServiceProvider::class);
         }
         $settings = Settings::from((array) $laravel->make('config')->get('cairo', []), getenv());
-        // Connections come from pools of the thread: no world owns one.
-        if ($settings->pool !== 'off') {
-            Pools::install($laravel, $settings->pool, $settings->poolMax);
-        }
         Concurrency\CairoDriver::install($laravel);
         return new self($laravel, $settings);
     }
@@ -148,6 +154,9 @@ final class Runtime
         if ($settings->stopWhenClientLeaves) {
             self::quietWhenClientLeaves($laravel);
         }
+        foreach (Redis\PhpRedisConnector::persistent($laravel) as $name) {
+            error_log("cairo: the phpredis connection \"{$name}\" asks for a persistent socket, which phpredis would hand from one request to the next with what it left on it: on Cairo each request connects for itself");
+        }
         Warm::app($laravel);
         foreach (Warm::requests($laravel, $settings->warm, $settings->warmFramework) as $line) {
             error_log("warm: $line");
@@ -163,7 +172,10 @@ final class Runtime
         $timeout = $settings->timeout;
         $stop = $settings->stopWhenClientLeaves;
         $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout, $stop): Response {
-            $answer = static fn (): Response => self::answer($laravel, $req, $ctx);
+            $answer = static function () use ($shared, $laravel, $req, $ctx): Response {
+                $shared->ownClients();
+                return self::answer($laravel, $req, $ctx);
+            };
             // As under PHP-FPM and Octane, a client that leaves does not end its request in the
             // middle of its writes: the request runs under a context that only its deadline ends.
             // Not where the app asked for it (stop_when_client_leaves): there the request's own

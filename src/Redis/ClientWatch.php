@@ -19,7 +19,10 @@ use Predis\Command\Processor\ProcessorInterface;
  * the connection tells of it (saw()).
  *
  * It notes a command when it is made, sent or not: a client that is not
- * given on for nothing costs a connection, and nothing else.
+ * given on for nothing costs a connection, and nothing else. What ends a
+ * MULTI or a WATCH (EXEC, DISCARD, UNWATCH) counts once the command that
+ * sent it came back (done()): one that failed, or that was made in a
+ * callback that threw and never sent, leaves the client in the middle.
  */
 final class ClientWatch implements ProcessorInterface
 {
@@ -54,9 +57,25 @@ final class ClientWatch implements ProcessorInterface
     /** The client is not one for another request any more. */
     public bool $changed = false;
 
+    /** The database (SELECT), the name (CLIENT SETNAME) and the user (AUTH) the client was given last. */
+    public ?int $database = null;
+
+    public ?string $name = null;
+
+    /** @var array{0: ?string, 1: string}|null user and password */
+    public ?array $auth = null;
+
+    /** The first command that changed the client otherwise (HELLO, a subscription, RESET), by its name. */
+    public ?string $other = null;
+
     private bool $multi = false;
 
     private bool $watching = false;
+
+    /** An EXEC or a DISCARD, and an UNWATCH, made since the last command came back. */
+    private bool $ending = false;
+
+    private bool $unwatching = false;
 
     private function __construct(private readonly ?ProcessorInterface $next)
     {
@@ -87,7 +106,7 @@ final class ClientWatch implements ProcessorInterface
     {
         $kind = self::NOTED[$command->getId()] ?? 0;
         if ($kind !== 0) {
-            $this->note($kind, $command->getArguments());
+            $this->note($kind, $command->getArguments(), $command->getId());
         }
         $this->next?->process($command);
     }
@@ -100,20 +119,38 @@ final class ClientWatch implements ProcessorInterface
      */
     public function saw(string $id, array $arguments): void
     {
-        $this->note(self::NOTED[strtoupper($id)] ?? 0, $arguments);
+        $this->note(self::NOTED[strtoupper($id)] ?? 0, $arguments, strtoupper($id));
     }
 
     /** @param array<array-key, mixed> $arguments */
-    private function note(int $kind, array $arguments): void
+    private function note(int $kind, array $arguments, string $id): void
     {
         switch ($kind) {
             case self::CHANGES:
                 $this->changed = true;
+                $given = array_values($arguments);
+                if ($id === 'SELECT' && count($given) === 1 && is_numeric($given[0])) {
+                    $this->database = (int) $given[0];
+                } elseif ($id === 'AUTH' && (count($given) === 1 || count($given) === 2) && array_filter($given, 'is_string') === $given) {
+                    $this->auth = count($given) === 1 ? [null, $given[0]] : [$given[0], $given[1]];
+                } elseif ($id !== 'SWAPDB') {
+                    // SWAPDB changes the server's databases, not what the client is.
+                    $this->other ??= $id;
+                }
                 break;
             case self::CLIENT:
                 // The first that is sent, whatever its key: Predis sends the arguments in their order.
-                $asked = reset($arguments);
-                $this->changed = $this->changed || !is_string($asked) || !isset(self::CLIENT_READS[strtolower($asked)]);
+                $given = array_values($arguments);
+                $asked = $given[0] ?? null;
+                if (is_string($asked) && isset(self::CLIENT_READS[strtolower($asked)])) {
+                    break;
+                }
+                $this->changed = true;
+                if (is_string($asked) && strtolower($asked) === 'setname' && count($given) === 2 && is_string($given[1])) {
+                    $this->name = $given[1];
+                } else {
+                    $this->other ??= 'CLIENT';
+                }
                 break;
             case self::MULTI:
                 $this->multi = true;
@@ -122,13 +159,34 @@ final class ClientWatch implements ProcessorInterface
                 $this->watching = true;
                 break;
             case self::UNWATCH:
-                // Inside MULTI it is queued, and the keys are let go of by the EXEC that runs it.
-                $this->watching = $this->watching && $this->multi;
+                $this->unwatching = true;
                 break;
             case self::ENDS:
-                $this->multi = $this->watching = false;
+                $this->ending = true;
                 break;
         }
+    }
+
+    /**
+     * The command of the connection came back: what it ended is ended. An
+     * UNWATCH inside MULTI is queued, and the keys are let go of by the EXEC
+     * that runs it.
+     */
+    public function done(): void
+    {
+        if ($this->unwatching) {
+            $this->watching = $this->watching && $this->multi;
+        }
+        if ($this->ending) {
+            $this->multi = $this->watching = false;
+        }
+        $this->ending = $this->unwatching = false;
+    }
+
+    /** The command of the connection failed: what it would have ended goes on. */
+    public function failed(): void
+    {
+        $this->ending = $this->unwatching = false;
     }
 
     /** A command that could not be read: it may have been any. */

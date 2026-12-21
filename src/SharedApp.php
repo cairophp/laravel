@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use Cairo\Laravel\Redis\PooledPredisConnection;
 use Cairo\World;
 use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
+use Illuminate\Redis\Connections\Connection as RedisConnection;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use RuntimeException;
 
 /**
  * One booted app for all the requests of a PHP thread.
@@ -32,11 +36,14 @@ final class SharedApp
     /** With $watch: what looks, after a request, for what the requests share and one of them changed. */
     public readonly ?Leaks $leaks;
 
+    /** @var list<PhpRedisConnection> the phpredis connections that the app's objects hold */
+    private readonly array $phpRedis;
+
     /** @param Application $app booted, outside every world */
     public function __construct(Application $app, bool $watch = false)
     {
         $objects = ObjectGraph::of($app);
-        self::closeConnections($app, $objects);
+        $this->phpRedis = self::closeConnections($app, $objects);
         $this->objects = count($objects);
         $this->shared = ObjectGraph::shared($objects);
         $this->slots = World::keep($objects);
@@ -45,15 +52,41 @@ final class SharedApp
 
     /**
      * A connection that boot opened is one socket, which the worlds would
-     * share: each world connects for itself.
+     * share: each world connects for itself. A Redis connection that the
+     * app's objects hold (a service that boot() gave Redis::connection())
+     * is pooled, as the pools were installed before boot: what boot made of
+     * its client (a database, a name, a user) becomes its config, which every
+     * client of its pool is made with (PooledPredisConnection::carryBoot()).
+     * One that is not pooled (taken in register(), or with the pools off) is
+     * closed here too.
      *
      * @param list<object> $objects
+     * @return list<PhpRedisConnection> those of phpredis, which ownClients() gives each request a client of
      */
-    public static function closeConnections(Application $app, array $objects): void
+    public static function closeConnections(Application $app, array $objects): array
     {
+        $phpRedis = [];
         foreach ($objects as $object) {
             if ($object instanceof Connection) {
                 $object->disconnect();
+            } elseif ($object instanceof PooledPredisConnection) {
+                $other = $object->carryBoot();
+                if ($other !== null) {
+                    self::notCarried((string) $object->getName(), $other);
+                }
+            } elseif ($object instanceof RedisConnection) {
+                // Predis's own client closes its socket, which it opens again on the next command.
+                $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();
+                if ($object instanceof PhpRedisConnection) {
+                    // Without a connector, nothing can give its requests a client of their own.
+                    if ((fn (): bool => $this->connector === null)->call($object)) {
+                        throw new RuntimeException(sprintf(
+                            'The phpredis connection "%s" that the app keeps was made without a connector, so its requests would share one client: take it from Laravel\'s Redis manager (Redis::connection())',
+                            (string) $object->getName()
+                        ));
+                    }
+                    $phpRedis[] = $object;
+                }
             }
         }
         if ($app->resolved('redis')) {
@@ -62,5 +95,29 @@ final class SharedApp
                 $redis->purge($name);
             }
         }
+        return $phpRedis;
+    }
+
+    /**
+     * In a request's world: each phpredis connection that the app's objects
+     * hold gets a client of the request's own, from the connection's
+     * connector. phpredis keeps its socket in C, where no world has its own:
+     * the requests of a thread would share one, and a request's SELECT, AUTH
+     * or MULTI would reach the others. The client is the world's, and goes
+     * with it when the request ends.
+     */
+    public function ownClients(): void
+    {
+        foreach ($this->phpRedis as $connection) {
+            (function (): void {
+                $this->client = ($this->connector)();   // closeConnections() refused one without
+            })->call($connection);
+        }
+    }
+
+    /** A command that boot sent on a kept Redis connection and that no config can say. */
+    private static function notCarried(string $connection, string $command): void
+    {
+        error_log("cairo: the Redis connection \"{$connection}\" was sent {$command} while the app booted, which its requests' clients do not have: they are made as its config says");
     }
 }
