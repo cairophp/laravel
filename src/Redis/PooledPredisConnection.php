@@ -8,6 +8,7 @@ use Cairo\Context;
 use Cairo\Pool;
 use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
+use Predis\ClientInterface;
 use Predis\Command\CommandInterface;
 
 /**
@@ -49,10 +50,52 @@ final class PooledPredisConnection extends PredisConnection
      */
     private array $midway = [];
 
-    /** @param array<string, mixed> $config */
-    public function __construct(private readonly Pool $pool, array $config)
+    /** The key of a config that names the clients its pool makes (CLIENT SETNAME). */
+    public const NAME = 'cairo_client_name';
+
+    /**
+     * @param array<string, mixed> $config
+     * @param (Closure(array<string, mixed>): ?Pool)|null $poolFor the pool of a config
+     */
+    public function __construct(private Pool $pool, private array $config, private readonly ?Closure $poolFor = null)
     {
-        parent::__construct(null, $config);
+        parent::__construct(null);
+    }
+
+    /**
+     * Boot is over: what its commands made of this connection's client (the
+     * database of SELECT, the name of CLIENT SETNAME, the user of AUTH)
+     * becomes the connection's own config, whose pool makes every client so,
+     * and boot's client is closed. Returns the name of a command that changed
+     * the client otherwise, which no config can say, or null.
+     */
+    public function carryBoot(): ?string
+    {
+        $watch = $this->client instanceof ClientInterface ? ClientWatch::of($this->client) : null;
+        if ($watch === null || !$watch->changed || $this->poolFor === null) {
+            return null;
+        }
+        $config = $this->config;
+        if ($watch->database !== null) {
+            $config['database'] = $watch->database;
+        }
+        if ($watch->name !== null) {
+            $config[self::NAME] = $watch->name;
+        }
+        if ($watch->auth !== null) {
+            [$config['username'], $config['password']] = $watch->auth;
+        }
+        $pool = ($this->poolFor)($config);
+        if ($pool === null) {
+            return $watch->other;
+        }
+        $this->pool->discard();
+        $this->pool = $pool;
+        $this->config = $config;
+        $this->client = null;
+        $this->changed = $this->keptBy = self::NOBODY;
+        $this->midway = [];
+        return $watch->other;
     }
 
     /** The request's own client, which it keeps from here on. */

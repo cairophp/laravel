@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cairo\Laravel\Tests;
 
 use Cairo\Laravel\Redis\PooledPredisConnection;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * A Redis connection that boot took and an object keeps for every request
@@ -52,17 +53,64 @@ final class RedisKeptTest extends ServerCase
     }
 
     /**
-     * A database and a name that boot gave the connection are boot's own client's: a
-     * request's command goes to a client of the pool, in the connection's configured
-     * database and with the name a new client has.
+     * The database and the name that boot gave the connection are those of every client
+     * its requests get, fifty at once on one thread included; a connection to the same
+     * server that a request resolves has its config's.
      */
-    public function testABootTimeSelectAndNameStayWithBoot(): void
+    public function testABootTimeSelectAndNameAreTheConnections(): void
     {
         $this->env['CAIRO_LARAVEL_TEST_BOOT_MOVE'] = '1';
+        $this->serve('--pool=request', '--pool-max=4', '--in-flight=50');
+        foreach ($this->all(array_fill(0, 50, '/cairo-test/redis/kept/where')) as $where) {
+            self::assertSame(['db' => 14, 'name' => 'cairo-boot', 'user' => 'default'], $where);
+        }
+        $own = $this->json('/cairo-test/redis/where');
+        self::assertSame((int) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: 15), $own['db']);
+        self::assertNotSame('cairo-boot', $own['name']);
+        $answers = $this->all(array_map(static fn (int $i): string => "/cairo-test/redis/kept/ids/{$i}/100", range(1, 50)));
+        foreach ($answers as $n => $answer) {
+            self::assertSame($n + 1, $answer['value'], 'a request read another request\'s value');
+        }
+    }
+
+    /** The user that boot logged the connection in as is the user of every client its requests get. */
+    public function testABootTimeAuthIsTheConnections(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_AUTH'] = '1';
         $this->serve('--pool=request', '--pool-max=2');
-        $where = $this->json('/cairo-test/redis/kept/where');
-        self::assertSame((int) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: 15), $where['db']);
-        self::assertNotSame('cairo-boot', $where['name']);
+        self::assertSame('cairo-boot-user', $this->json('/cairo-test/redis/kept/where')['user']);
+        self::assertSame('default', $this->json('/cairo-test/redis/where')['user']);
+    }
+
+    /** A change that no config can say (HELLO) is told, by the command's name alone. */
+    public function testABootTimeChangeThatCannotBeCarriedIsTold(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_HELLO'] = '1';
+        $this->serve('--pool=request', '--pool-max=2');
+        self::assertSame(15, $this->json('/cairo-test/redis/kept/where')['db']);
+        // Once for each app that booted (the warm one and the thread's), with no argument of HELLO's.
+        $said = self::$server->getOutput() . self::$server->getErrorOutput();
+        self::assertStringContainsString('the Redis connection \\"pooled\\" was sent HELLO while the app booted', $said);
+        self::assertStringNotContainsString('HELLO 2', $said);
+    }
+
+    /**
+     * A phpredis connection that boot took (no pool takes one) is closed before the app
+     * is kept: fifty requests at once on one thread each connect for themselves and read
+     * their own value. Needs a cairo binary whose PHP has phpredis, which a release's has not.
+     */
+    #[Group('phpredis')]
+    public function testAPhpRedisConnectionTakenAtBootIsEachRequests(): void
+    {
+        $this->serve('--pool=request', '--in-flight=50');
+        if ($this->get('/cairo-test/redis/phpredis/ids/0/0')[0] === 404) {
+            self::markTestSkipped('the cairo binary\'s PHP has no phpredis');
+        }
+        $answers = $this->all(array_map(static fn (int $i): string => "/cairo-test/redis/phpredis/ids/{$i}/100", range(1, 50)));
+        foreach ($answers as $n => $answer) {
+            self::assertSame($n + 1, $answer['value'], 'a request read another request\'s value');
+        }
+        self::assertCount(50, array_unique(array_column($answers, 'first')), 'requests shared a socket');
     }
 
     private function serve(string ...$options): void

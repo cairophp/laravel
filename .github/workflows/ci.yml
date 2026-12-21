@@ -107,5 +107,6 @@ jobs:
           composer --working-dir="$RUNNER_TEMP/app" require predis/predis --no-interaction --quiet
           php "$RUNNER_TEMP/app/artisan" --version
           echo "CAIRO_LARAVEL_TEST_APP=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
-      # A test that skips here is a test that did not run.
-      - run: vendor/bin/phpunit --fail-on-skipped
+      # A test that skips here is a test that did not run. The release's PHP has no
+      # phpredis: the phpredis group runs with a cairo binary built with it.
+      - run: vendor/bin/phpunit --fail-on-skipped --exclude-group phpredis

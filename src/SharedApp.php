@@ -50,8 +50,11 @@ final class SharedApp
      * A connection that boot opened is one socket, which the worlds would
      * share: each world connects for itself. A Redis connection that the
      * app's objects hold (a service that boot() gave Redis::connection())
-     * is pooled, as the pools were installed before boot; one that is not
-     * (taken in register(), or with the pools off) is closed here too.
+     * is pooled, as the pools were installed before boot: what boot made of
+     * its client (a database, a name, a user) becomes its config, which every
+     * client of its pool is made with (PooledPredisConnection::carryBoot()).
+     * One that is not pooled (taken in register(), or with the pools off) is
+     * closed here too.
      *
      * @param list<object> $objects
      */
@@ -60,7 +63,12 @@ final class SharedApp
         foreach ($objects as $object) {
             if ($object instanceof Connection) {
                 $object->disconnect();
-            } elseif ($object instanceof RedisConnection && !$object instanceof PooledPredisConnection) {
+            } elseif ($object instanceof PooledPredisConnection) {
+                $other = $object->carryBoot();
+                if ($other !== null) {
+                    self::notCarried((string) $object->getName(), $other);
+                }
+            } elseif ($object instanceof RedisConnection) {
                 // Predis's own client closes its socket, which it opens again on the next command.
                 $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();
             }
@@ -71,5 +79,11 @@ final class SharedApp
                 $redis->purge($name);
             }
         }
+    }
+
+    /** A command that boot sent on a kept Redis connection and that no config can say. */
+    private static function notCarried(string $connection, string $command): void
+    {
+        error_log("cairo: the Redis connection \"{$connection}\" was sent {$command} while the app booted, which its requests' clients do not have: they are made as its config says");
     }
 }

@@ -222,11 +222,23 @@ Route::get('/cairo-test/redis/cut', function () use ($redis) {
 
 // A connection that boot took and an object keeps for every request, as a package's
 // service does when its provider resolves it in boot(). The routes file is loaded while
-// the app boots. CAIRO_LARAVEL_TEST_BOOT_MOVE has boot move it to database 14 and name it.
+// the app boots. CAIRO_LARAVEL_TEST_BOOT_MOVE has boot move it to database 14 and name
+// it, CAIRO_LARAVEL_TEST_BOOT_AUTH log it in as a user of its own, and
+// CAIRO_LARAVEL_TEST_BOOT_HELLO send it HELLO.
 $kept = Redis::connection('pooled');
 if (getenv('CAIRO_LARAVEL_TEST_BOOT_MOVE')) {
     $kept->select(14);
-    $kept->client('SETNAME', 'cairo-boot');
+    // client() is Laravel's own method, which returns the Predis client: the command goes by name.
+    $kept->command('client', ['SETNAME', 'cairo-boot']);
+}
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_AUTH')) {
+    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+    $admin->executeRaw(['ACL', 'SETUSER', 'cairo-boot-user', 'on', '>cairo-boot-secret', '~*', '&*', '+@all']);
+    $admin->disconnect();
+    $kept->auth('cairo-boot-user', 'cairo-boot-secret');
+}
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_HELLO')) {
+    $kept->executeRaw(['HELLO', '2']);
 }
 Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
 
@@ -238,8 +250,24 @@ Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use
     return ['first' => $first, 'value' => (int) $kept->get("cairo:kept:{$i}")];
 });
 
-// The database and the name of the client a request's command goes to.
-Route::get('/cairo-test/redis/kept/where', function () use ($kept) {
-    preg_match('/\bdb=(\d+)/', (string) $kept->executeRaw(['CLIENT', 'INFO']), $db);
-    return ['db' => (int) ($db[1] ?? -1), 'name' => $kept->executeRaw(['CLIENT', 'GETNAME'])];
-});
+// The database, the name and the user of the client a request's command goes to: on
+// the kept connection, and on the connection that the request resolves itself.
+$where = static function ($connection): array {
+    preg_match('/\bdb=(\d+)/', (string) $connection->executeRaw(['CLIENT', 'INFO']), $db);
+    return ['db' => (int) ($db[1] ?? -1), 'name' => $connection->executeRaw(['CLIENT', 'GETNAME']), 'user' => $connection->executeRaw(['ACL', 'WHOAMI'])];
+};
+Route::get('/cairo-test/redis/kept/where', fn () => $where($kept));
+Route::get('/cairo-test/redis/where', fn () => $where($redis()));
+
+// A phpredis connection that boot took and an object keeps, when the server's PHP has
+// phpredis: no pool takes it, so it is closed before the app is kept.
+if (extension_loaded('redis')) {
+    $phpredis = (new Illuminate\Redis\RedisManager(app(), 'phpredis', ['pooled' => config('database.redis.pooled')]))->connection('pooled');
+    $phpredis->set('cairo:phpredis:boot', 'boot');
+    Route::get('/cairo-test/redis/phpredis/ids/{i}/{ms}', function (int $i, int $ms) use ($phpredis) {
+        $phpredis->set("cairo:phpredis:{$i}", $i);
+        $first = (int) $phpredis->client('id');
+        usleep($ms * 1000);
+        return ['class' => $phpredis::class, 'first' => $first, 'value' => (int) $phpredis->get("cairo:phpredis:{$i}")];
+    });
+}

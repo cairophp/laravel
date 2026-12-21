@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cairo\Laravel\Redis;
 
 use Cairo\Laravel\Pools;
+use Cairo\Pool;
 use Illuminate\Contracts\Redis\Connector;
 use Illuminate\Redis\Connectors\PredisConnector;
 use LogicException;
@@ -30,11 +31,18 @@ final class PooledPredisConnector implements Connector
             return $this->connector->connect($config, $options);
         }
         $connector = $this->connector;
-        $pool = Pools::of(
+        $settings = ((array) $settings) + $this->defaults;
+        // A pool for a config: the connection's own, and the one that boot moved it to (carryBoot()).
+        $poolFor = static fn (array $config): ?Pool => Pools::of(
             ['redis', $config, $options],
-            ((array) $settings) + $this->defaults,
+            $settings,
             static function () use ($connector, $config, $options) {
+                $name = $config[PooledPredisConnection::NAME] ?? null;
+                unset($config[PooledPredisConnection::NAME]);
                 $client = $connector->connect($config, $options)->client();
+                if (is_string($name)) {
+                    $client->executeRaw(['CLIENT', 'SETNAME', $name]);
+                }
                 ClientWatch::on($client);
                 return $client;
             },
@@ -46,7 +54,8 @@ final class PooledPredisConnector implements Connector
                 }
             }
         );
-        return $pool === null ? $connector->connect($config, $options) : new PooledPredisConnection($pool, $config);
+        $pool = $poolFor($config);
+        return $pool === null ? $connector->connect($config, $options) : new PooledPredisConnection($pool, $config, $poolFor);
     }
 
     public function connectToCluster(array $config, array $clusterOptions, array $options)
