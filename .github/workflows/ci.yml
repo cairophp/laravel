@@ -18,7 +18,7 @@ jobs:
       matrix:
         php: ["8.2", "8.3", "8.4", "8.5"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -54,7 +54,7 @@ jobs:
       CAIRO_LARAVEL_TEST_PGSQL_PASSWORD: cairo
     services:
       mariadb:
-        image: mariadb:11.4
+        image: mariadb:13.1
         env:
           MARIADB_ROOT_PASSWORD: cairo
           MARIADB_DATABASE: cairo_laravel_test
@@ -63,7 +63,7 @@ jobs:
           --health-cmd "healthcheck.sh --connect --innodb_initialized"
           --health-interval 5s --health-timeout 5s --health-retries 20
       postgres:
-        image: postgres:16
+        image: postgres:19
         env:
           POSTGRES_USER: cairo
           POSTGRES_PASSWORD: cairo
@@ -73,13 +73,13 @@ jobs:
           --health-cmd "pg_isready -U cairo"
           --health-interval 5s --health-timeout 5s --health-retries 20
       redis:
-        image: redis:7
+        image: redis:8.12
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
