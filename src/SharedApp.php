@@ -35,11 +35,14 @@ final class SharedApp
     /** With $watch: what looks, after a request, for what the requests share and one of them changed. */
     public readonly ?Leaks $leaks;
 
+    /** @var list<PhpRedisConnection> the phpredis connections that the app's objects hold */
+    private readonly array $phpRedis;
+
     /** @param Application $app booted, outside every world */
     public function __construct(Application $app, bool $watch = false)
     {
         $objects = ObjectGraph::of($app);
-        self::closeConnections($app, $objects);
+        $this->phpRedis = self::closeConnections($app, $objects);
         $this->objects = count($objects);
         $this->shared = ObjectGraph::shared($objects);
         $this->slots = World::keep($objects);
@@ -57,9 +60,11 @@ final class SharedApp
      * closed here too.
      *
      * @param list<object> $objects
+     * @return list<PhpRedisConnection> those of phpredis, which ownClients() gives each request a client of
      */
-    public static function closeConnections(Application $app, array $objects): void
+    public static function closeConnections(Application $app, array $objects): array
     {
+        $phpRedis = [];
         foreach ($objects as $object) {
             if ($object instanceof Connection) {
                 $object->disconnect();
@@ -71,6 +76,9 @@ final class SharedApp
             } elseif ($object instanceof RedisConnection) {
                 // Predis's own client closes its socket, which it opens again on the next command.
                 $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();
+                if ($object instanceof PhpRedisConnection) {
+                    $phpRedis[] = $object;
+                }
             }
         }
         if ($app->resolved('redis')) {
@@ -78,6 +86,26 @@ final class SharedApp
             foreach (array_keys($redis->connections() ?? []) as $name) {
                 $redis->purge($name);
             }
+        }
+        return $phpRedis;
+    }
+
+    /**
+     * In a request's world: each phpredis connection that the app's objects
+     * hold gets a client of the request's own, from the connection's
+     * connector. phpredis keeps its socket in C, where no world has its own:
+     * the requests of a thread would share one, and a request's SELECT, AUTH
+     * or MULTI would reach the others. The client is the world's, and goes
+     * with it when the request ends.
+     */
+    public function ownClients(): void
+    {
+        foreach ($this->phpRedis as $connection) {
+            (function (): void {
+                if ($this->connector !== null) {
+                    $this->client = ($this->connector)();
+                }
+            })->call($connection);
         }
     }
 

@@ -167,7 +167,10 @@ final class Runtime
         $timeout = $settings->timeout;
         $stop = $settings->stopWhenClientLeaves;
         $http->fallback(static function (Request $req, Context $ctx) use ($shared, $laravel, $timeout, $stop): Response {
-            $answer = static fn (): Response => self::answer($laravel, $req, $ctx);
+            $answer = static function () use ($shared, $laravel, $req, $ctx): Response {
+                $shared->ownClients();
+                return self::answer($laravel, $req, $ctx);
+            };
             // As under PHP-FPM and Octane, a client that leaves does not end its request in the
             // middle of its writes: the request runs under a context that only its deadline ends.
             // Not where the app asked for it (stop_when_client_leaves): there the request's own
