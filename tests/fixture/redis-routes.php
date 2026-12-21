@@ -251,7 +251,8 @@ if (config('database.redis.client') === 'phpredis' && extension_loaded('redis'))
             // its cycle collector does when it runs: here, so that one would be at hand now.
             gc_collect_cycles();
         }
-        $c = Redis::connection($name);
+        // "registered": the connection that a provider's register() gave a service (tests/fixture/register.php).
+        $c = $name === 'registered' ? app('cairo-test.registered') : Redis::connection($name);
         $id = (int) $c->executeRaw(['CLIENT', 'ID']);
         if ($how === 'leftwatch') {
             $c->client()->watch('cairo:phpredis:watched');   // and the request ends with it

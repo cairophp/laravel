@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Redis;
 
+use Closure;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Redis\Connectors\PhpRedisConnector as LaravelPhpRedisConnector;
 use Illuminate\Redis\RedisManager;
 use Illuminate\Support\ConfigurationUrlParser;
+use ReflectionFunction;
 
 /**
  * Laravel's phpredis connector, with `persistent` off: phpredis keeps a
@@ -60,14 +63,28 @@ final class PhpRedisConnector extends LaravelPhpRedisConnector
         return $names;
     }
 
-    public function connect(array $config, array $options)
+    /**
+     * A kept connection that Laravel's own connector made (in a provider's
+     * register(), before install(), or by a RedisManager of the app's own)
+     * connects its requests' clients as this one does. One of a connector
+     * that the app made itself stays as it is.
+     */
+    public static function adopt(PhpRedisConnection $connection): void
+    {
+        $ours = new self();   // made here: in the closure, self is the connection's class
+        (function () use ($ours): void {
+            $made = $this->connector instanceof Closure ? (new ReflectionFunction($this->connector))->getClosureThis() : null;
+            if ($made !== null && $made::class === LaravelPhpRedisConnector::class) {
+                $this->connector = Closure::bind($this->connector, $ours, LaravelPhpRedisConnector::class);
+            }
+        })->call($connection);
+    }
+
+    /** Every client that Laravel's connector makes, the first of a connection and those it connects again. */
+    protected function createClient(array $config)
     {
         $config['persistent'] = false;
-        if (isset($config['options']) && is_array($config['options'])) {
-            unset($config['options']['persistent']);
-        }
-        unset($options['persistent']);
-        return parent::connect($config, $options);
+        return parent::createClient($config);
     }
 
     /**
