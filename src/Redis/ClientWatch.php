@@ -43,6 +43,8 @@ final class ClientWatch implements ProcessorInterface
         'RESET' => self::CHANGES, 'QUIT' => self::CHANGES, 'MONITOR' => self::CHANGES,
         'SUBSCRIBE' => self::CHANGES, 'PSUBSCRIBE' => self::CHANGES, 'SSUBSCRIBE' => self::CHANGES,
         'SYNC' => self::CHANGES, 'PSYNC' => self::CHANGES,
+        // A cluster's: the client reads from replicas, or the next command goes to a slot being moved.
+        'READONLY' => self::CHANGES, 'READWRITE' => self::CHANGES, 'ASKING' => self::CHANGES,
         'CLIENT' => self::CLIENT,
         'MULTI' => self::MULTI, 'WATCH' => self::WATCH, 'UNWATCH' => self::UNWATCH,
         'EXEC' => self::ENDS, 'DISCARD' => self::ENDS,

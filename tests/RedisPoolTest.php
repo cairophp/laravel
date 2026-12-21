@@ -86,6 +86,21 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/moved-raw'));
     }
 
+    /** READONLY, READWRITE and ASKING change what a cluster's client does: the client is no other request's after it. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('clusterCommands')]
+    public function testAClusterCommandKeepsTheClientOutOfThePool(string $command): void
+    {
+        $this->serve(1, '--in-flight=1');
+        $sent = $this->json("/cairo-test/redis/cluster/{$command}")['id'];
+        self::assertNotSame($sent, $this->json('/cairo-test/redis/asked/0')['first']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function clusterCommands(): array
+    {
+        return ['readonly' => ['readonly'], 'readwrite' => ['readwrite'], 'asking' => ['asking']];
+    }
+
     public function testAClientThatARequestNamedIsNotGivenOn(): void
     {
         $this->serve(1, '--in-flight=1');

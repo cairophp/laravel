@@ -207,7 +207,8 @@ several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `
 `DISCARD` or `UNWATCH` (one that Redis refuses, or that a pipeline queued and then threw, ends
 nothing), and for the rest of the request after `client()`. Each task of `Concurrency::run()`
 keeps its own: a transaction of a task's is not its request's, nor the other way round. A command that changes the client
-for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, and `CLIENT` unless it only reads,
+for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, a cluster's `READONLY`, `READWRITE`
+and `ASKING`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
 it is closed when the request ends: the next request never finds another request's database,
 user or name on its client. A command sent with `executeRaw()` or `executeCommand()` counts as

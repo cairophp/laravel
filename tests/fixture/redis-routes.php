@@ -110,6 +110,17 @@ Route::get('/cairo-test/redis/asked/{ms}', function (int $ms) use ($redis) {
     return ['first' => $first, 'second' => (int) $redis()->command('client', ['id'])];
 });
 
+// A command of a cluster's that changes the client (READONLY, READWRITE, ASKING), on the
+// client of the request; a server without cluster support refuses it, after it was sent.
+Route::get('/cairo-test/redis/cluster/{command}', function (string $command) use ($redis) {
+    $id = (int) $redis()->command('client', ['ID']);
+    try {
+        $redis()->executeRaw([strtoupper($command)]);
+    } catch (Throwable) {
+    }
+    return ['id' => $id];
+});
+
 // The same move inside the callback of a pipeline and of a transaction.
 Route::get('/cairo-test/redis/moved-in/{how}', function (string $how) use ($redis) {
     $redis()->{$how}(function ($queue) use ($how): void {
