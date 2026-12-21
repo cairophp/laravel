@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Redis;
 
+use Cairo\Context;
 use Closure;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Redis\Connections\PhpRedisConnection;
@@ -16,8 +17,8 @@ use ReflectionFunction;
  * Laravel's phpredis connector, with `persistent` off: phpredis keeps a
  * persistent socket for the thread and hands it from one request to the
  * next, with what the last one left on it (a WATCH, a name, a login). On
- * the runtime each request's client connects for itself. A cluster is
- * Laravel's own.
+ * the runtime each request's client connects for itself, and is closed
+ * when the request ends. A cluster is Laravel's own.
  */
 final class PhpRedisConnector extends LaravelPhpRedisConnector
 {
@@ -84,7 +85,12 @@ final class PhpRedisConnector extends LaravelPhpRedisConnector
     protected function createClient(array $config)
     {
         $config['persistent'] = false;
-        return parent::createClient($config);
+        $client = parent::createClient($config);
+        if (Context::current()->requestId !== 0) {
+            // PHP would close it once it frees the client, which a cycle may put off until its collector runs.
+            Context::defer(static fn () => $client->close());
+        }
+        return $client;
     }
 
     /**

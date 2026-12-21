@@ -346,7 +346,8 @@ it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to 
 `$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
 use Predis). A client for each request is many short connections to one Redis server, each of
 which leaves a socket in TIME_WAIT behind it on the closing side; a Unix socket, or Predis with
-the pools, avoids them. A phpredis connection whose config asks for `persistent` (in its entry,
+the pools, avoids them. A request's phpredis client is closed when the request ends, not when
+PHP collects it. A phpredis connection whose config asks for `persistent` (in its entry,
 its `url`, the shared `options` or its own `options`, as Laravel's connector reads them)
 connects for each request all the same: phpredis would hand a persistent socket from one
 request to the next with what the last one left on it, a `WATCH`, a name or a login. The log
@@ -587,7 +588,7 @@ clients, `HELLO` at boot is logged by its name, and with the pools off each requ
 for itself. A Predis client that boot's service keeps reads each request's own value, and a
 connection that boot sent a command on loses at most one request when the server closes its
 clients. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
-connection, and one that asks for `persistent`, taken in a
+connection, closed when the request ends, and one that asks for `persistent`, taken in a
 request or kept from a provider's `register()`: a `WATCH` that a request left is not the next
 one's), are the group `phpredis`: they need a cairo binary built with phpredis, which a
 release's PHP has not, and CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,

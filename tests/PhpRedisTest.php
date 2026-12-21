@@ -65,6 +65,17 @@ final class PhpRedisTest extends ServerCase
         self::assertStringContainsString('the phpredis connection \\"registered\\" asks for a persistent socket', $said);
     }
 
+    /** A request's client is closed when the request ends, not once PHP collects it. */
+    public function testARequestsClientIsClosedWhenItEnds(): void
+    {
+        $this->serve();
+        foreach (range(1, 5) as $i) {
+            $this->json('/cairo-test/phpredis/pooled/none/0');
+            $this->json('/cairo-test/phpredis/persistent/none/0');
+        }
+        self::assertSame(['open' => 0], $this->json('/cairo-test/phpredis-open'));
+    }
+
     /** A kept phpredis connection with no connector, which nothing can give each request a client of, stops the server at boot. */
     public function testAKeptConnectionWithoutAConnectorIsRefused(): void
     {
