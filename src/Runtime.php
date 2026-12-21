@@ -72,6 +72,14 @@ final class Runtime
             (new SetRequestForConsole())->bootstrap($laravel);
         });
         $laravel->booting(static fn () => self::withoutOctanesResets($laravel->make('config')));
+        // Connections come from pools of the thread, so no world owns one: from before the
+        // providers boot, so that a connection that a provider's boot() takes is a pooled one too.
+        $laravel->booting(static function () use ($laravel): void {
+            $settings = Settings::from((array) $laravel->make('config')->get('cairo', []), getenv());
+            if ($settings->pool !== 'off') {
+                Pools::install($laravel, $settings->pool, $settings->poolMax);
+            }
+        });
         $laravel->make(Kernel::class)->bootstrap();
         $laravel->loadDeferredProviders();
         // An app that Composer did not tell of this package gets its provider here.
@@ -79,10 +87,6 @@ final class Runtime
             $laravel->register(CairoServiceProvider::class);
         }
         $settings = Settings::from((array) $laravel->make('config')->get('cairo', []), getenv());
-        // Connections come from pools of the thread: no world owns one.
-        if ($settings->pool !== 'off') {
-            Pools::install($laravel, $settings->pool, $settings->poolMax);
-        }
         Concurrency\CairoDriver::install($laravel);
         return new self($laravel, $settings);
     }

@@ -19,7 +19,10 @@ use Predis\Command\Processor\ProcessorInterface;
  * the connection tells of it (saw()).
  *
  * It notes a command when it is made, sent or not: a client that is not
- * given on for nothing costs a connection, and nothing else.
+ * given on for nothing costs a connection, and nothing else. What ends a
+ * MULTI or a WATCH (EXEC, DISCARD, UNWATCH) counts once the command that
+ * sent it came back (done()): one that failed, or that was made in a
+ * callback that threw and never sent, leaves the client in the middle.
  */
 final class ClientWatch implements ProcessorInterface
 {
@@ -57,6 +60,11 @@ final class ClientWatch implements ProcessorInterface
     private bool $multi = false;
 
     private bool $watching = false;
+
+    /** An EXEC or a DISCARD, and an UNWATCH, made since the last command came back. */
+    private bool $ending = false;
+
+    private bool $unwatching = false;
 
     private function __construct(private readonly ?ProcessorInterface $next)
     {
@@ -122,13 +130,34 @@ final class ClientWatch implements ProcessorInterface
                 $this->watching = true;
                 break;
             case self::UNWATCH:
-                // Inside MULTI it is queued, and the keys are let go of by the EXEC that runs it.
-                $this->watching = $this->watching && $this->multi;
+                $this->unwatching = true;
                 break;
             case self::ENDS:
-                $this->multi = $this->watching = false;
+                $this->ending = true;
                 break;
         }
+    }
+
+    /**
+     * The command of the connection came back: what it ended is ended. An
+     * UNWATCH inside MULTI is queued, and the keys are let go of by the EXEC
+     * that runs it.
+     */
+    public function done(): void
+    {
+        if ($this->unwatching) {
+            $this->watching = $this->watching && $this->multi;
+        }
+        if ($this->ending) {
+            $this->multi = $this->watching = false;
+        }
+        $this->ending = $this->unwatching = false;
+    }
+
+    /** The command of the connection failed: what it would have ended goes on. */
+    public function failed(): void
+    {
+        $this->ending = $this->unwatching = false;
     }
 
     /** A command that could not be read: it may have been any. */

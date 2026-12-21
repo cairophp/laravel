@@ -156,6 +156,41 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['first', 'second', 'value'], array_keys($this->json('/cairo-test/redis/ids/7/0')));
     }
 
+    /** A DISCARD that Redis refused ends nothing: the client's WATCH goes on, and so it is given to nobody. */
+    public function testARefusedDiscardKeepsTheClientOutOfThePool(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/discard-refused'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
+    }
+
+    /** An EXEC that a pipeline's callback queued and never sent ends nothing: the MULTI goes on with the client. */
+    public function testAnExecQueuedInAPipelineThatThrewEndsNothing(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/pipeline-throws/1'));
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/pipe-throws:1'));
+        self::assertSame(7, $this->json('/cairo-test/redis/ids/7/0')['value']);
+    }
+
+    /** A task's own transaction does not end the transaction of the fiber that started it. */
+    public function testATasksTransactionLeavesItsRequestsOwn(): void
+    {
+        $this->serve(2, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/two-fibers/1'));
+        self::assertSame(['value' => null], $this->json('/cairo-test/redis/get/first:1'));
+        self::assertSame(7, $this->json('/cairo-test/redis/ids/7/0')['value']);
+        self::assertSame(8, $this->json('/cairo-test/redis/ids/8/0')['value']);
+    }
+
+    /** A command that its context's deadline cut off leaves its client out of the pool. */
+    public function testACommandCutOffLeavesItsClientOutOfThePool(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/cut'));
+        self::assertSame(7, $this->json('/cairo-test/redis/ids/7/0')['value']);
+    }
+
     /** UNWATCH inside MULTI ends nothing: the client stays its transaction's until EXEC. */
     public function testAnUnwatchInsideATransactionKeepsItsClient(): void
     {

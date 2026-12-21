@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel;
 
+use Cairo\Laravel\Redis\PooledPredisConnection;
 use Cairo\World;
 use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
+use Illuminate\Redis\Connections\Connection as RedisConnection;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 
 /**
  * One booted app for all the requests of a PHP thread.
@@ -45,7 +48,10 @@ final class SharedApp
 
     /**
      * A connection that boot opened is one socket, which the worlds would
-     * share: each world connects for itself.
+     * share: each world connects for itself. A Redis connection that the
+     * app's objects hold (a service that boot() gave Redis::connection())
+     * is pooled, as the pools were installed before boot; one that is not
+     * (taken in register(), or with the pools off) is closed here too.
      *
      * @param list<object> $objects
      */
@@ -54,6 +60,9 @@ final class SharedApp
         foreach ($objects as $object) {
             if ($object instanceof Connection) {
                 $object->disconnect();
+            } elseif ($object instanceof RedisConnection && !$object instanceof PooledPredisConnection) {
+                // Predis's own client closes its socket, which it opens again on the next command.
+                $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();
             }
         }
         if ($app->resolved('redis')) {

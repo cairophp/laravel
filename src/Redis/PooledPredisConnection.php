@@ -41,8 +41,13 @@ final class PooledPredisConnection extends PredisConnection
     /** The request that keeps its client until it ends. */
     private int $keptBy = self::NOBODY;
 
-    /** The request that is in the middle of something on its client. */
-    private int $midway = self::NOBODY;
+    /**
+     * The fibers that are in the middle of something on their client, by
+     * their own context: the tasks of a request each have a client of their own.
+     *
+     * @var array<int, true>
+     */
+    private array $midway = [];
 
     /** @param array<string, mixed> $config */
     public function __construct(private readonly Pool $pool, array $config)
@@ -74,21 +79,31 @@ final class PooledPredisConnection extends PredisConnection
             \Cairo\keepTurn();
         }
         $this->client = $client;
+        $fiber = spl_object_id(Context::own());
+        $came = false;
         try {
-            return parent::command($method, $parameters);
+            $answer = parent::command($method, $parameters);
+            $came = true;
+            return $answer;
         } finally {
+            if ($came) {
+                $watch?->done();
+            } else {
+                $watch?->failed();
+            }
             if ($watch === null || $watch->changed) {
                 // The request keeps that client for the rest of its commands, and it is
                 // closed when the request ends, not given to another with the change on it.
                 $this->changed = $request;
-                $this->begun($request);
+                $this->begun($fiber);
             } elseif ($watch->open() || isset(self::KEEPS[$name]) || (($name === 'pipeline' || $name === 'transaction') && !self::hasCallback($parameters))) {
-                $this->begun($request);
+                $this->begun($fiber);
             } elseif ($wasOpen && $this->changed !== $request) {
-                $this->midway = self::NOBODY;
+                unset($this->midway[$fiber]);
             }
-            if ($this->keptBy !== $request && $this->midway !== $request) {
-                $this->pool->put();
+            if ($this->keptBy !== $request && !isset($this->midway[$fiber])) {
+                // A command that the context's end cut off may have left a reply on the way.
+                Context::current()->err() !== null ? $this->pool->discard() : $this->pool->put();
             }
         }
     }
@@ -99,7 +114,7 @@ final class PooledPredisConnection extends PredisConnection
             parent::createSubscription($channels, $callback, $method);
         } finally {
             // A client that was subscribed is not one to send commands on.
-            $this->midway = self::NOBODY;
+            unset($this->midway[spl_object_id(Context::own())]);
             $this->pool->discard();
         }
     }
@@ -134,19 +149,20 @@ final class PooledPredisConnection extends PredisConnection
         return false;
     }
 
-    private function begun(int $request): void
+    private function begun(int $fiber): void
     {
-        if ($this->midway === $request) {
+        if (isset($this->midway[$fiber])) {
             return;
         }
-        $this->midway = $request;
+        $this->midway[$fiber] = true;
+        $request = Context::current()->requestId;
         // Runs before the pool takes the client back (last deferred, first run).
-        Context::defer(function () use ($request): void {
+        Context::defer(function () use ($fiber, $request): void {
             if ($this->changed === $request) {
                 $this->changed = self::NOBODY;
             }
-            if ($this->midway === $request) {
-                $this->midway = self::NOBODY;
+            if (isset($this->midway[$fiber])) {
+                unset($this->midway[$fiber]);
                 $this->pool->discard();
             }
         });

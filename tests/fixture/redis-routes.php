@@ -164,3 +164,82 @@ Route::get('/cairo-test/redis/multi-unwatch/{i}', function (int $i) use ($redis)
     $done = $redis()->exec();
     return ['incr' => $done[2], 'value' => (int) $redis()->get("cairo:multi:{$i}")];
 });
+
+// A DISCARD that Redis refuses (no MULTI) after a WATCH and a write of the watched
+// key: the WATCH goes on, and would abort the next transaction on that client.
+Route::get('/cairo-test/redis/discard-refused', function () use ($redis) {
+    $redis()->watch('cairo:watched');
+    $redis()->set('cairo:watched', 'changed');
+    try {
+        $redis()->discard();
+    } catch (Throwable) {
+    }
+    return ['ok' => true];
+});
+
+// A transaction on whatever client the pool gives: aborted where a WATCH was left on it.
+Route::get('/cairo-test/redis/tx', function () use ($redis) {
+    $redis()->multi();
+    $redis()->set('cairo:tx-ran', 'yes');
+    return ['aborted' => $redis()->exec() === null];
+});
+
+// MULTI from separate commands, and a pipeline whose callback queues the EXEC and throws.
+Route::get('/cairo-test/redis/pipeline-throws/{i}', function (int $i) use ($redis) {
+    $redis()->multi();
+    $redis()->set("cairo:pipe-throws:{$i}", $i);
+    try {
+        $redis()->pipeline(function ($pipe): void {
+            $pipe->exec();
+            throw new RuntimeException('the app\'s');
+        });
+    } catch (RuntimeException) {
+    }
+    return ['ok' => true];
+});
+
+// A fluent transaction left unexecuted, while a task of the same request runs a
+// transaction of its own on its own client.
+Route::get('/cairo-test/redis/two-fibers/{i}', function (int $i) use ($redis) {
+    $tx = $redis()->transaction();
+    $tx->set("cairo:first:{$i}", $i);
+    Cairo\await(Cairo\async(function () use ($redis, $i): void {
+        $redis()->multi();
+        $redis()->set("cairo:second:{$i}", $i);
+        $redis()->exec();
+    }));
+    return ['ok' => true];
+});
+
+// A command that its context's deadline cut off.
+Route::get('/cairo-test/redis/cut', function () use ($redis) {
+    try {
+        Cairo\Context::current()->withTimeout(0.05)->run(fn () => $redis()->blpop(['cairo:nothing'], 1));
+    } catch (Cairo\Context\DeadlineExceeded) {
+    }
+    return ['ok' => true];
+});
+
+// A connection that boot took and an object keeps for every request, as a package's
+// service does when its provider resolves it in boot(). The routes file is loaded while
+// the app boots. CAIRO_LARAVEL_TEST_BOOT_MOVE has boot move it to database 14 and name it.
+$kept = Redis::connection('pooled');
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_MOVE')) {
+    $kept->select(14);
+    $kept->client('SETNAME', 'cairo-boot');
+}
+Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
+
+// Its own value, set and read back over a pause: from which client, and is it its own?
+Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use ($kept) {
+    $kept->set("cairo:kept:{$i}", $i);
+    $first = (int) $kept->executeRaw(['CLIENT', 'ID']);
+    usleep($ms * 1000);
+    return ['first' => $first, 'value' => (int) $kept->get("cairo:kept:{$i}")];
+});
+
+// The database and the name of the client a request's command goes to.
+Route::get('/cairo-test/redis/kept/where', function () use ($kept) {
+    preg_match('/\bdb=(\d+)/', (string) $kept->executeRaw(['CLIENT', 'INFO']), $db);
+    return ['db' => (int) ($db[1] ?? -1), 'name' => $kept->executeRaw(['CLIENT', 'GETNAME'])];
+});
