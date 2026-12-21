@@ -203,8 +203,10 @@ changes nothing: only where the PDO and the Predis client under them come from.
 | `statement` | Taken for each statement and given back after it, as in Go. A transaction and a cursor keep it until they end. The requests of a thread then need as many connections as they have statements under way at once, not one each. What a session keeps between two statements is lost, so an app that counts on it stays on `request` |
 
 A Redis command takes a client and gives it back, under either setting. What goes on over
-several commands keeps its client: from `MULTI` or `WATCH` until `EXEC`, `DISCARD` or
-`UNWATCH`, and for the rest of the request after `client()`. A command that changes the client
+several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `EXEC`,
+`DISCARD` or `UNWATCH` (one that Redis refuses, or that a pipeline queued and then threw, ends
+nothing), and for the rest of the request after `client()`. Each task of `Concurrency::run()`
+keeps its own: a transaction of a task's is not its request's, nor the other way round. A command that changes the client
 for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
 it is closed when the request ends: the next request never finds another request's database,
@@ -221,7 +223,22 @@ and Predis connects it again as the connection is configured.
 
 When every connection of a pool is out, a request waits for one, and only its fiber waits. A
 transaction that a request left open is rolled back when its connection goes back. A request
-that ends between `MULTI` and `EXEC` has its client closed.
+that ends between `MULTI` and `EXEC` has its client closed, and so has one whose command a
+deadline or a cancel cut off before its answer came: that answer would be the next one's.
+
+The pools are there before the providers boot, so a Redis connection that boot takes and an
+object keeps (a service that a provider's `boot()` gives `Redis::connection()`) is a pooled
+one too: each request's commands on it go to a client of the pool, as they do on the
+connection that a request takes itself. What boot set on it is carried: the database of
+`SELECT`, the name of `CLIENT SETNAME` and the user of `AUTH` become that connection's, every
+client its pool makes is in that database, with that name and that user, and the client that
+boot used is closed. The connection's config is the place for the database and the login
+(`database`, `username`, `password`); a connection of the same name that a request takes
+itself has what its config says. What boot did to the client that no config can say
+(`HELLO`, a subscription, `MONITOR`, `RESET`) is not carried: its requests' clients are made
+as the config says, and the log names the connection and the command, once for each app
+that boots. A Predis connection with the pools off, and a phpredis one, are closed after boot
+and connect again in each request.
 
 A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
 names a number, and opens one only when every open one is in use: an app whose requests each
@@ -465,7 +482,8 @@ have for itself:
   (five inside a static property): the walk goes that far into arrays, as deeper ones are rare
   in a booted app and each level costs every boot.
 - What a library keeps in C (a connection of an extension that boot opened). The database
-  connections and Redis connections of Laravel are closed after boot.
+  connections and Redis connections of Laravel are closed after boot, or carried to their
+  pools (see [Connection pools](#connection-pools)).
 
 The leak watch (`leaks` in `config/cairo.php`, or `cairo:serve --leaks`) looks after every
 request and logs each find once: a property that was
@@ -520,7 +538,7 @@ tests/fixture/setup.sh /tmp/app
 CAIRO_LARAVEL_TEST_APP=/tmp/app CAIRO_BINARY=/path/to/cairo vendor/bin/phpunit
 ```
 
-Without the two variables the tests skip. CI runs them all, none skipped, with the binary of a
+Without the two variables the tests skip. CI runs them all but the `phpredis` group, none skipped, with the binary of a
 Cairo release for each PHP it is released for, a MariaDB, a PostgreSQL and a Redis, and once a week against the
 newest Laravel.
 
@@ -539,7 +557,12 @@ and without the option they are still there.
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
 `predis/predis`): requests at once each have their own connection, more requests than
 connections take turns, a transaction keeps its connection and its rows, and one that a request
-left open ends with it. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
+left open ends with it. `tests/RedisKeptTest.php` checks a Redis connection that boot took
+and an object keeps: it is pooled, fifty requests at once on one thread each read their own
+value, the database, the name and the user that boot gave it are those of its requests'
+clients, `HELLO` at boot is logged by its name, and with the pools off each request connects
+for itself. Its phpredis test (group `phpredis`) needs a cairo binary built with phpredis,
+which a release's PHP has not: CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
 `_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with
 `_PORT` and `_DB`; that database is flushed).
 
