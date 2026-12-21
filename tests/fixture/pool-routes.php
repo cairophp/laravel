@@ -32,6 +32,20 @@ $on = static fn (): int => (int) $db()->scalar(
     $db()->getDriverName() === 'pgsql' ? 'select pg_backend_pid()' : 'select connection_id()'
 );
 
+// CAIRO_LARAVEL_TEST_BOOT_DB: boot resolves the connection (resolve), or runs a query on it (query).
+$boot = getenv('CAIRO_LARAVEL_TEST_BOOT_DB');
+if ($boot === 'resolve' || $boot === 'query') {
+    $db();
+}
+if ($boot === 'query') {
+    $on();
+}
+
+// One statement that holds its connection for a while: on which did it run?
+Route::get('/cairo-test/pool/held/{ms}', fn (int $ms) => ['on' => (int) $db()->scalar(
+    $db()->getDriverName() === 'pgsql' ? "select pg_backend_pid() from pg_sleep({$ms} / 1000.0)" : "select connection_id() from (select sleep({$ms} / 1000)) as s"
+)]);
+
 Route::get('/cairo-test/pool/reset', function () use ($db) {
     $db()->statement('drop table if exists cairo_pool_test');
     $db()->statement('create table cairo_pool_test (id int primary key, who int not null)');

@@ -308,7 +308,20 @@ if (getenv('CAIRO_LARAVEL_TEST_BOOT_AUTH')) {
 if (getenv('CAIRO_LARAVEL_TEST_BOOT_HELLO')) {
     $kept->executeRaw(['HELLO', '2']);
 }
+// CAIRO_LARAVEL_TEST_BOOT_CLIENT: a service keeps the connection's Predis client itself.
+$keptClient = getenv('CAIRO_LARAVEL_TEST_BOOT_CLIENT') ? $kept->client() : null;
+// CAIRO_LARAVEL_TEST_BOOT_COMMAND: boot sends a command, so the pool has a client made at boot.
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_COMMAND')) {
+    $kept->get('cairo:boot');
+}
+// CAIRO_LARAVEL_TEST_BOOT_MULTI: boot begins a transaction that it never ends (in the
+// server: artisan, which starts it, loads the routes too).
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_MULTI') && extension_loaded('cairo')) {
+    $kept->command('multi');
+}
 Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
+// The pool of the kept connection alone: what it holds, with no request of its own on it.
+Route::get('/cairo-test/redis/kept/pool', fn () => (fn () => $this->pool->stats())->call($kept));
 
 // Its own value, set and read back over a pause: from which client, and is it its own?
 Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use ($kept) {
@@ -316,6 +329,44 @@ Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use
     $first = (int) $kept->executeRaw(['CLIENT', 'ID']);
     usleep($ms * 1000);
     return ['first' => $first, 'value' => (int) $kept->get("cairo:kept:{$i}")];
+});
+
+// The same on the Predis client that boot's service keeps.
+Route::get('/cairo-test/redis/kept-client/ids/{i}/{ms}', function (int $i, int $ms) use ($keptClient) {
+    $keptClient->set("cairo:kept:{$i}", $i);
+    $first = (int) $keptClient->executeRaw(['CLIENT', 'ID']);
+    usleep($ms * 1000);
+    return ['first' => $first, 'value' => (int) $keptClient->get("cairo:kept:{$i}")];
+});
+
+// A command on the connection that a request resolves, and the server closing every
+// client's connection (as a restart of Redis does), from a client of its own.
+Route::get('/cairo-test/redis/kept/ping', fn () => ['got' => $redis()->get('cairo:boot')]);
+// The clients on the tests' database only (the server's other clients are none of the tests').
+$testDb = (string) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15');
+$named = static function () use ($testDb): array {
+    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+    $clients = [];
+    foreach (explode("\n", trim((string) $admin->executeRaw(['CLIENT', 'LIST']))) as $line) {
+        parse_str(str_replace(' ', '&', $line), $client);
+        if (($client['db'] ?? '') === $testDb && !str_contains($client['cmd'] ?? '', 'client|list')) {
+            $clients[] = $client;
+        }
+    }
+    return [$admin, $clients];
+};
+Route::get('/cairo-test/redis/kill-clients', function () use ($named) {
+    [$admin, $clients] = $named();
+    foreach ($clients as $client) {
+        $admin->executeRaw(['CLIENT', 'KILL', 'ID', $client['id']]);
+    }
+    $admin->disconnect();
+    return ['killed' => count($clients)];
+});
+Route::get('/cairo-test/redis/test-clients', function () use ($named) {
+    [$admin, $clients] = $named();
+    $admin->disconnect();
+    return array_map(static fn (array $c): array => ['id' => (int) $c['id'], 'flags' => $c['flags'], 'multi' => (int) $c['multi']], $clients);
 });
 
 // The database, the name and the user of the client a request's command goes to: on
