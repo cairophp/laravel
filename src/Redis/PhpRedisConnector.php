@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Redis;
 
+use Cairo\Context;
+use Closure;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Redis\Connectors\PhpRedisConnector as LaravelPhpRedisConnector;
 use Illuminate\Redis\RedisManager;
 use Illuminate\Support\ConfigurationUrlParser;
+use ReflectionFunction;
 
 /**
  * Laravel's phpredis connector, with `persistent` off: phpredis keeps a
  * persistent socket for the thread and hands it from one request to the
  * next, with what the last one left on it (a WATCH, a name, a login). On
- * the runtime each request's client connects for itself. A cluster is
- * Laravel's own.
+ * the runtime each request's client connects for itself, and is closed
+ * when the request ends. A cluster is Laravel's own.
  */
 final class PhpRedisConnector extends LaravelPhpRedisConnector
 {
@@ -60,14 +64,33 @@ final class PhpRedisConnector extends LaravelPhpRedisConnector
         return $names;
     }
 
-    public function connect(array $config, array $options)
+    /**
+     * A kept connection that Laravel's own connector made (in a provider's
+     * register(), before install(), or by a RedisManager of the app's own)
+     * connects its requests' clients as this one does. One of a connector
+     * that the app made itself stays as it is.
+     */
+    public static function adopt(PhpRedisConnection $connection): void
+    {
+        $ours = new self();   // made here: in the closure, self is the connection's class
+        (function () use ($ours): void {
+            $made = $this->connector instanceof Closure ? (new ReflectionFunction($this->connector))->getClosureThis() : null;
+            if ($made !== null && $made::class === LaravelPhpRedisConnector::class) {
+                $this->connector = Closure::bind($this->connector, $ours, LaravelPhpRedisConnector::class);
+            }
+        })->call($connection);
+    }
+
+    /** Every client that Laravel's connector makes, the first of a connection and those it connects again. */
+    protected function createClient(array $config)
     {
         $config['persistent'] = false;
-        if (isset($config['options']) && is_array($config['options'])) {
-            unset($config['options']['persistent']);
+        $client = parent::createClient($config);
+        if (Context::current()->requestId !== 0) {
+            // PHP would close it once it frees the client, which a cycle may put off until its collector runs.
+            Context::defer(static fn () => $client->close());
         }
-        unset($options['persistent']);
-        return parent::connect($config, $options);
+        return $client;
     }
 
     /**

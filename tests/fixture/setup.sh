@@ -16,4 +16,21 @@ composer config repositories.cairo-laravel "{\"type\":\"path\",\"url\":\"$pkg\",
 composer require cairophp/laravel:@dev --no-interaction --quiet
 printf "\nrequire '%s/tests/fixture/routes.php';\n" "$pkg" >> routes/web.php
 printf "<?php\n\nrequire '%s/tests/fixture/cairo-routes.php';\n" "$pkg" > routes/cairo.php
+# A provider of the app's own, whose register() runs tests/fixture/register.php.
+php artisan make:provider CairoTestProvider --quiet
+cat > app/Providers/CairoTestProvider.php <<PHP
+<?php
+
+namespace App\Providers;
+
+use Illuminate\Support\ServiceProvider;
+
+class CairoTestProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        require '$pkg/tests/fixture/register.php';
+    }
+}
+PHP
 php artisan cairo:install
