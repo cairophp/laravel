@@ -203,6 +203,18 @@ final class RedisPoolTest extends ServerCase
         self::assertNotSame($watched, $this->json('/cairo-test/redis/unwatch-refused/next')['id']);
     }
 
+    /**
+     * A command that Laravel retries once its connection was lost runs again on its own fiber's
+     * client, not on the client of a task of the same request that has a MULTI open.
+     */
+    public function testARetriedCommandStaysOnItsFibersClient(): void
+    {
+        $this->serve(2, '--in-flight=1');
+        $answer = $this->json('/cairo-test/redis/retried');
+        self::assertSame(['OK'], $answer['task'], 'the retried command went into the task\'s transaction');
+        self::assertContains($answer['blpop'], [null, 'lost']);
+    }
+
     /** An EXEC that a pipeline's callback queued and never sent ends nothing: the MULTI goes on with the client. */
     public function testAnExecQueuedInAPipelineThatThrewEndsNothing(): void
     {

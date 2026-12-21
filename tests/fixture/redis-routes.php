@@ -22,6 +22,8 @@ config([
     'database.redis.pooled' => $server,
     // Predis returns error replies instead of throwing them.
     'database.redis.quiet' => $server + ['options' => ['exceptions' => false]],
+    // Laravel 13 retries every command once when its connection was lost.
+    'database.redis.retried' => $server + ['command_retries' => 1],
     // A user that may do anything but UNWATCH.
     'database.redis.no-unwatch' => $server + ['username' => 'cairo-no-unwatch', 'password' => 'cairo-no-unwatch-secret'],
     'cache.stores.pooled' => ['driver' => 'redis', 'connection' => 'pooled', 'lock_connection' => 'pooled'],
@@ -239,6 +241,30 @@ Route::get('/cairo-test/redis/unwatch-refused/{how}', function (string $how) {
         });
     }
     return ['id' => $id];
+});
+
+// A command that Laravel 13 retries ("retried"), whose connection is cut while it waits, as a
+// task of the same request has a MULTI open on a client of its own.
+Route::get('/cairo-test/redis/retried', function () {
+    $c = Redis::connection('retried');
+    $mine = (int) $c->executeRaw(['CLIENT', 'ID']);
+    $task = Cairo\async(function () use ($c, $mine): array {
+        usleep(200_000);
+        $c->multi();
+        $c->set('cairo:retried', 'task');
+        $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+        $admin->executeRaw(['CLIENT', 'KILL', 'ID', (string) $mine]);
+        $admin->disconnect();
+        usleep(300_000);
+        return array_map('strval', (array) $c->exec());
+    });
+    try {
+        $got = $c->blpop(['cairo:nothing'], 1);
+        $got = is_object($got) ? (string) $got : $got;
+    } catch (Predis\Connection\ConnectionException) {
+        $got = 'lost';   // Laravel 12, which does not retry
+    }
+    return ['blpop' => $got, 'task' => Cairo\await($task)];
 });
 
 // MULTI from separate commands, and a pipeline whose callback queues the EXEC and throws.
