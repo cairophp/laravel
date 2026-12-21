@@ -79,6 +79,8 @@ final class Runtime
             if ($settings->pool !== 'off') {
                 Pools::install($laravel, $settings->pool, $settings->poolMax);
             }
+            // A persistent phpredis socket would go from one request to the next with what it left.
+            Redis\PhpRedisConnector::install($laravel);
         });
         $laravel->make(Kernel::class)->bootstrap();
         $laravel->loadDeferredProviders();
@@ -151,6 +153,9 @@ final class Runtime
         // Before the app's objects are kept: what is done here every world starts with.
         if ($settings->stopWhenClientLeaves) {
             self::quietWhenClientLeaves($laravel);
+        }
+        foreach (Redis\PhpRedisConnector::persistent($laravel) as $name) {
+            error_log("cairo: the phpredis connection \"{$name}\" asks for a persistent socket, which phpredis would hand from one request to the next with what it left on it: on Cairo each request connects for itself");
         }
         Warm::app($laravel);
         foreach (Warm::requests($laravel, $settings->warm, $settings->warmFramework) as $line) {

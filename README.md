@@ -237,8 +237,10 @@ boot used is closed. The connection's config is the place for the database and t
 itself has what its config says. What boot did to the client that no config can say
 (`HELLO`, a subscription, `MONITOR`, `RESET`) is not carried: its requests' clients are made
 as the config says, and the log names the connection and the command, once for each app
-that boots. A Predis connection with the pools off, and a phpredis one, are closed after boot
-and connect again in each request.
+that boots. A Predis connection with the pools off is closed after boot and connects again in
+each request. A phpredis one is closed too, and when a request starts it gets a client of the
+request's own from Laravel's connector: phpredis keeps its socket in C, where every request of
+a thread would find the same one.
 
 A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
 names a number, and opens one only when every open one is in use: an app whose requests each
@@ -327,7 +329,13 @@ given a PDO by hand, the phpredis client (not built yet), and Redis clusters. A 
 is one connection for each request's app, as Laravel makes it: the tasks of one request share
 it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to set (up to 0.16.0, add
 `$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
-use Predis). `hold: statement` is taken for
+use Predis). A client for each request is many short connections to one Redis server, each of
+which leaves a socket in TIME_WAIT behind it on the closing side; a Unix socket, or Predis with
+the pools, avoids them. A phpredis connection whose config asks for `persistent` (in its entry,
+its `url`, the shared `options` or its own `options`, as Laravel's connector reads them)
+connects for each request all the same: phpredis would hand a persistent socket from one
+request to the next with what the last one left on it, a `WATCH`, a name or a login. The log
+names such a connection once for each app that boots. A cluster stays Laravel's own. `hold: statement` is taken for
 MySQL and MariaDB (on a Laravel that reads the id of an inserted row inside the statement) and
 PostgreSQL; elsewhere a request keeps its connection. The tasks of `Concurrency::run()` each
 get a connection of their own.
@@ -561,8 +569,10 @@ left open ends with it. `tests/RedisKeptTest.php` checks a Redis connection that
 and an object keeps: it is pooled, fifty requests at once on one thread each read their own
 value, the database, the name and the user that boot gave it are those of its requests'
 clients, `HELLO` at boot is logged by its name, and with the pools off each request connects
-for itself. Its phpredis test (group `phpredis`) needs a cairo binary built with phpredis,
-which a release's PHP has not: CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
+for itself. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
+connection, and one that asks for `persistent`: a `WATCH` that a request left is not the next
+one's), are the group `phpredis`: they need a cairo binary built with phpredis, which a
+release's PHP has not, and CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
 `_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with
 `_PORT` and `_DB`; that database is flushed).
 
