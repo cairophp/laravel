@@ -161,9 +161,9 @@ final class RedisKeptTest extends ServerCase
         foreach ($this->json('/cairo-test/redis/test-clients') as $client) {
             self::assertSame(-1, $client['multi'], 'a client is left in a transaction: ' . json_encode($client));
         }
-        foreach ($this->json('/cairo-test/redis/stats') as $pool) {
-            self::assertSame($pool['open'], $pool['idle'], 'a client is held with no request: ' . json_encode($pool));
-        }
+        $pool = $this->json('/cairo-test/redis/kept/pool');
+        self::assertGreaterThan(0, $pool['open'], 'the kept connection\'s pool made no client: ' . json_encode($pool));
+        self::assertSame($pool['open'], $pool['idle'], 'a client is held with no request: ' . json_encode($pool));
     }
 
     private function serve(string ...$options): void

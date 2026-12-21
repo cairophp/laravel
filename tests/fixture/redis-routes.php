@@ -320,6 +320,8 @@ if (getenv('CAIRO_LARAVEL_TEST_BOOT_MULTI') && extension_loaded('cairo')) {
     $kept->command('multi');
 }
 Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
+// The pool of the kept connection alone: what it holds, with no request of its own on it.
+Route::get('/cairo-test/redis/kept/pool', fn () => (fn () => $this->pool->stats())->call($kept));
 
 // Its own value, set and read back over a pause: from which client, and is it its own?
 Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use ($kept) {
