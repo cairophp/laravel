@@ -125,6 +125,35 @@ final class PoolTest extends ServerCase
         $this->assertAllBack(16);
     }
 
+    /**
+     * A connection that boot resolved, or ran a query on, in either way of holding: requests at
+     * once each run on a connection of their own, and the pool is the thread's, reused from one
+     * request to the next.
+     */
+    #[DataProvider('bootTimeUses')]
+    public function testAConnectionThatBootUsedIsTheThreadsPool(string $boot, string $hold): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_DB'] = $boot;
+        $this->serve($hold, 4);
+        $held = array_column($this->all(array_fill(0, 4, '/cairo-test/pool/held/300')), 'on');
+        self::assertCount(4, array_unique($held), 'requests at once ran on one connection: ' . implode(', ', $held));
+        $ids = [];
+        for ($i = 0; $i < 40; $i++) {
+            $ids[] = $this->json('/cairo-test/pool/ids/0')['first'];
+        }
+        self::assertLessThanOrEqual(4, count(array_unique($ids)), sprintf('40 requests one after another ran on %d connections', count(array_unique($ids))));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function bootTimeUses(): iterable
+    {
+        foreach (['resolve', 'query'] as $boot) {
+            foreach (['request', 'statement'] as $hold) {
+                yield "{$boot} at boot, hold {$hold}" => [$boot, $hold];
+            }
+        }
+    }
+
     private function serve(string $hold, int $max, string $concurrency = '--in-flight=8'): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_DB_DATABASE')) {

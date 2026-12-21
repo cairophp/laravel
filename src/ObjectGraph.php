@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Cairo\Laravel;
 
 use ArrayIterator;
-use Cairo\Pool;
 use ArrayObject;
+use Cairo\Pool;
 use Closure;
 use ReflectionClass;
 use ReflectionFunction;

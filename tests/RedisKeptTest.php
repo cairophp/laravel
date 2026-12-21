@@ -140,13 +140,30 @@ final class RedisKeptTest extends ServerCase
         for ($i = 0; $i < 5; $i++) {
             self::assertSame(200, $this->get('/cairo-test/redis/kept/ping')[0]);
         }
-        $this->json('/cairo-test/redis/kill-clients');
+        self::assertGreaterThan(0, $this->json('/cairo-test/redis/kill-clients')['killed']);
         $failed = 0;
         for ($i = 0; $i < 10; $i++) {
             $failed += $this->get('/cairo-test/redis/kept/ping')[0] === 200 ? 0 : 1;
         }
         self::assertLessThanOrEqual(1, $failed, "{$failed} of 10 requests failed after the server closed its clients");
         self::assertSame(200, $this->get('/cairo-test/redis/kept/ping')[0]);
+    }
+
+    /**
+     * A transaction that boot began and never ended: its client is no request's, and is
+     * neither held for boot by the pool nor left open on the server.
+     */
+    public function testAClientThatBootLeftInTheMiddleIsClosed(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_MULTI'] = '1';
+        $this->serve('--pool=request', '--pool-max=2');
+        self::assertSame(200, $this->get('/cairo-test/redis/kept/ping')[0]);
+        foreach ($this->json('/cairo-test/redis/test-clients') as $client) {
+            self::assertSame(-1, $client['multi'], 'a client is left in a transaction: ' . json_encode($client));
+        }
+        foreach ($this->json('/cairo-test/redis/stats') as $pool) {
+            self::assertSame($pool['open'], $pool['idle'], 'a client is held with no request: ' . json_encode($pool));
+        }
     }
 
     private function serve(string ...$options): void

@@ -314,6 +314,11 @@ $keptClient = getenv('CAIRO_LARAVEL_TEST_BOOT_CLIENT') ? $kept->client() : null;
 if (getenv('CAIRO_LARAVEL_TEST_BOOT_COMMAND')) {
     $kept->get('cairo:boot');
 }
+// CAIRO_LARAVEL_TEST_BOOT_MULTI: boot begins a transaction that it never ends (in the
+// server: artisan, which starts it, loads the routes too).
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_MULTI') && extension_loaded('cairo')) {
+    $kept->command('multi');
+}
 Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
 
 // Its own value, set and read back over a pause: from which client, and is it its own?
@@ -335,11 +340,31 @@ Route::get('/cairo-test/redis/kept-client/ids/{i}/{ms}', function (int $i, int $
 // A command on the connection that a request resolves, and the server closing every
 // client's connection (as a restart of Redis does), from a client of its own.
 Route::get('/cairo-test/redis/kept/ping', fn () => ['got' => $redis()->get('cairo:boot')]);
-Route::get('/cairo-test/redis/kill-clients', function () {
+// The clients on the tests' database only (the server's other clients are none of the tests').
+$testDb = (string) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15');
+$named = static function () use ($testDb): array {
     $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
-    $killed = $admin->executeRaw(['CLIENT', 'KILL', 'TYPE', 'normal', 'SKIPME', 'yes']);
+    $clients = [];
+    foreach (explode("\n", trim((string) $admin->executeRaw(['CLIENT', 'LIST']))) as $line) {
+        parse_str(str_replace(' ', '&', $line), $client);
+        if (($client['db'] ?? '') === $testDb && !str_contains($client['cmd'] ?? '', 'client|list')) {
+            $clients[] = $client;
+        }
+    }
+    return [$admin, $clients];
+};
+Route::get('/cairo-test/redis/kill-clients', function () use ($named) {
+    [$admin, $clients] = $named();
+    foreach ($clients as $client) {
+        $admin->executeRaw(['CLIENT', 'KILL', 'ID', $client['id']]);
+    }
     $admin->disconnect();
-    return ['killed' => $killed];
+    return ['killed' => count($clients)];
+});
+Route::get('/cairo-test/redis/test-clients', function () use ($named) {
+    [$admin, $clients] = $named();
+    $admin->disconnect();
+    return array_map(static fn (array $c): array => ['id' => (int) $c['id'], 'flags' => $c['flags'], 'multi' => (int) $c['multi']], $clients);
 });
 
 // The database, the name and the user of the client a request's command goes to: on
