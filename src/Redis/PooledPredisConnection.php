@@ -54,12 +54,12 @@ final class PooledPredisConnection extends PredisConnection
     public const NAME = 'cairo_client_name';
 
     /**
-     * @param array<string, mixed> $config
+     * @param array<string, mixed> $poolConfig the connection's config (Laravel 13's PredisConnection keeps its own $config)
      * @param (Closure(array<string, mixed>): ?Pool)|null $poolFor the pool of a config
      */
-    public function __construct(private Pool $pool, private array $config, private readonly ?Closure $poolFor = null)
+    public function __construct(private Pool $pool, private array $poolConfig, private readonly ?Closure $poolFor = null)
     {
-        parent::__construct(null);
+        parent::__construct(null, $poolConfig);
     }
 
     /**
@@ -75,7 +75,7 @@ final class PooledPredisConnection extends PredisConnection
         if ($watch === null || !$watch->changed || $this->poolFor === null) {
             return null;
         }
-        $config = $this->config;
+        $config = $this->poolConfig;
         if ($watch->database !== null) {
             $config['database'] = $watch->database;
         }
@@ -91,7 +91,7 @@ final class PooledPredisConnection extends PredisConnection
         }
         $this->pool->discard();
         $this->pool = $pool;
-        $this->config = $config;
+        $this->poolConfig = $config;
         $this->client = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
