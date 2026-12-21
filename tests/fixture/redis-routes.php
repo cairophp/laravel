@@ -308,6 +308,12 @@ if (getenv('CAIRO_LARAVEL_TEST_BOOT_AUTH')) {
 if (getenv('CAIRO_LARAVEL_TEST_BOOT_HELLO')) {
     $kept->executeRaw(['HELLO', '2']);
 }
+// CAIRO_LARAVEL_TEST_BOOT_CLIENT: a service keeps the connection's Predis client itself.
+$keptClient = getenv('CAIRO_LARAVEL_TEST_BOOT_CLIENT') ? $kept->client() : null;
+// CAIRO_LARAVEL_TEST_BOOT_COMMAND: boot sends a command, so the pool has a client made at boot.
+if (getenv('CAIRO_LARAVEL_TEST_BOOT_COMMAND')) {
+    $kept->get('cairo:boot');
+}
 Route::get('/cairo-test/redis/kept/class', fn () => ['class' => $kept::class]);
 
 // Its own value, set and read back over a pause: from which client, and is it its own?
@@ -316,6 +322,24 @@ Route::get('/cairo-test/redis/kept/ids/{i}/{ms}', function (int $i, int $ms) use
     $first = (int) $kept->executeRaw(['CLIENT', 'ID']);
     usleep($ms * 1000);
     return ['first' => $first, 'value' => (int) $kept->get("cairo:kept:{$i}")];
+});
+
+// The same on the Predis client that boot's service keeps.
+Route::get('/cairo-test/redis/kept-client/ids/{i}/{ms}', function (int $i, int $ms) use ($keptClient) {
+    $keptClient->set("cairo:kept:{$i}", $i);
+    $first = (int) $keptClient->executeRaw(['CLIENT', 'ID']);
+    usleep($ms * 1000);
+    return ['first' => $first, 'value' => (int) $keptClient->get("cairo:kept:{$i}")];
+});
+
+// A command on the connection that a request resolves, and the server closing every
+// client's connection (as a restart of Redis does), from a client of its own.
+Route::get('/cairo-test/redis/kept/ping', fn () => ['got' => $redis()->get('cairo:boot')]);
+Route::get('/cairo-test/redis/kill-clients', function () {
+    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+    $killed = $admin->executeRaw(['CLIENT', 'KILL', 'TYPE', 'normal', 'SKIPME', 'yes']);
+    $admin->disconnect();
+    return ['killed' => $killed];
 });
 
 // The database, the name and the user of the client a request's command goes to: on

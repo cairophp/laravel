@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cairo\Laravel;
 
 use ArrayIterator;
+use Cairo\Pool;
 use ArrayObject;
 use Closure;
 use ReflectionClass;
@@ -18,7 +19,9 @@ use WeakMap;
 /**
  * The objects a booted app is made of: what can be reached from the
  * container, and from the static properties of the classes that are loaded,
- * through properties, arrays and closures.
+ * through properties, arrays and closures. Not a connection pool, nor what
+ * only a pool holds: a pool is the thread's (Pools), and its connections are
+ * each request's in turn.
  */
 final class ObjectGraph
 {
@@ -173,7 +176,7 @@ final class ObjectGraph
                 } elseif ($value !== []) {
                     $cut = true;
                 }
-            } elseif (is_object($value) && !$value instanceof UnitEnum && !isset($seen[$id = spl_object_id($value)])) {
+            } elseif (is_object($value) && !$value instanceof UnitEnum && !$value instanceof Pool && !isset($seen[$id = spl_object_id($value)])) {
                 $seen[$id] = $value;
                 $next[] = $value;
             }

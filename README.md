@@ -248,6 +248,14 @@ connector, that the app keeps stops it at boot, with its name: nothing could giv
 requests a client of their own. So does a kept Predis connection whose boot-time database,
 name or login cannot be carried to a pool.
 
+A pool is the thread's, not a part of the app that each request gets a copy of: the app's
+objects that are kept for every request (Cairo's worlds) leave the pools out, and the clients
+that only a pool holds. A client that boot sent a command on stays in its pool for the
+thread's requests, as the pool's other clients do. A Predis client that an object keeps itself
+(a service that boot gave `Redis::connection()->client()`) is no pool's: it is closed before
+the app is kept, and each request that uses it connects it for itself, a connect for each
+such request.
+
 A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
 names a number, and opens one only when every open one is in use: an app whose requests each
 use one connection opens `in_flight` of them. The rest is for the tasks of `Concurrency::run()`,
@@ -575,7 +583,9 @@ left open ends with it. `tests/RedisKeptTest.php` checks a Redis connection that
 and an object keeps: it is pooled, fifty requests at once on one thread each read their own
 value, the database, the name and the user that boot gave it are those of its requests'
 clients, `HELLO` at boot is logged by its name, and with the pools off each request connects
-for itself. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
+for itself. A Predis client that boot's service keeps reads each request's own value, and a
+connection that boot sent a command on loses at most one request when the server closes its
+clients. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
 connection, and one that asks for `persistent`: a `WATCH` that a request left is not the next
 one's), are the group `phpredis`: they need a cairo binary built with phpredis, which a
 release's PHP has not, and CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,

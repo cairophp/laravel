@@ -10,6 +10,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
 use Illuminate\Redis\Connections\Connection as RedisConnection;
 use Illuminate\Redis\Connections\PhpRedisConnection;
+use Predis\ClientInterface as PredisClient;
 use RuntimeException;
 
 /**
@@ -42,8 +43,9 @@ final class SharedApp
     /** @param Application $app booted, outside every world */
     public function __construct(Application $app, bool $watch = false)
     {
+        $this->phpRedis = self::closeConnections($app, ObjectGraph::of($app));
+        // Again: what the closing let go of (a client that boot took) is no part of the app.
         $objects = ObjectGraph::of($app);
-        $this->phpRedis = self::closeConnections($app, $objects);
         $this->objects = count($objects);
         $this->shared = ObjectGraph::shared($objects);
         $this->slots = World::keep($objects);
@@ -74,6 +76,11 @@ final class SharedApp
                 if ($other !== null) {
                     self::notCarried((string) $object->getName(), $other);
                 }
+                $object->forgetBootClient();
+            } elseif ($object instanceof PredisClient) {
+                // A Predis client that an object keeps (a connection's client()): its socket
+                // would be every request's; each request's world connects it for itself.
+                $object->disconnect();
             } elseif ($object instanceof RedisConnection) {
                 // Predis's own client closes its socket, which it opens again on the next command.
                 $object instanceof PhpRedisConnection ? $object->disconnect() : $object->client()->disconnect();

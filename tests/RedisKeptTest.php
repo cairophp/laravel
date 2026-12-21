@@ -113,6 +113,42 @@ final class RedisKeptTest extends ServerCase
         self::assertCount(50, array_unique(array_column($answers, 'first')), 'requests shared a socket');
     }
 
+    /**
+     * The Predis client that a service took from the connection at boot (client()) and
+     * keeps: fifty requests at once on one thread, after a warm request used it, each
+     * read their own value over a pause.
+     */
+    public function testAClientTakenAtBootReadsEachRequestsOwn(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_CLIENT'] = '1';
+        $this->env['CAIRO_WARM'] = '/cairo-test/redis/kept-client/ids/0/0';
+        $this->serve('--pool=request', '--pool-max=4', '--in-flight=50');
+        $answers = $this->all(array_map(static fn (int $i): string => "/cairo-test/redis/kept-client/ids/{$i}/100", range(1, 50)));
+        foreach ($answers as $n => $answer) {
+            self::assertSame($n + 1, $answer['value'], 'a request read another request\'s value');
+        }
+    }
+
+    /**
+     * A connection that boot sent a command on, whose clients the server then closes all
+     * at once: at most one request fails, and the rest are answered as before.
+     */
+    public function testABootTimeCommandLeavesNoClientThatStaysClosed(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_BOOT_COMMAND'] = '1';
+        $this->serve('--pool=request', '--pool-max=2');
+        for ($i = 0; $i < 5; $i++) {
+            self::assertSame(200, $this->get('/cairo-test/redis/kept/ping')[0]);
+        }
+        $this->json('/cairo-test/redis/kill-clients');
+        $failed = 0;
+        for ($i = 0; $i < 10; $i++) {
+            $failed += $this->get('/cairo-test/redis/kept/ping')[0] === 200 ? 0 : 1;
+        }
+        self::assertLessThanOrEqual(1, $failed, "{$failed} of 10 requests failed after the server closed its clients");
+        self::assertSame(200, $this->get('/cairo-test/redis/kept/ping')[0]);
+    }
+
     private function serve(string ...$options): void
     {
         if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST')) {

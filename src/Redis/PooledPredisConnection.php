@@ -107,6 +107,23 @@ final class PooledPredisConnection extends PredisConnection
         return $watch->other;
     }
 
+    /**
+     * The app is about to be kept for every request (SharedApp): the client
+     * that boot took last is no client of a request. One that boot kept
+     * (client()) leaves the pool and is closed; one that went back to the
+     * pool stays there, the thread's, as the pool's other clients are.
+     */
+    public function forgetBootClient(): void
+    {
+        if ($this->client instanceof ClientInterface && $this->keptBy !== self::NOBODY) {
+            $this->pool->discard();
+            $this->client->disconnect();
+        }
+        $this->client = null;
+        $this->changed = $this->keptBy = self::NOBODY;
+        $this->midway = [];
+    }
+
     /** The request's own client, which it keeps from here on. */
     public function client()
     {
