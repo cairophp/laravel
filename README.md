@@ -216,7 +216,10 @@ the same command sent by its name, and so does one in the callback of a pipeline
 transaction, and one sent on the client that `client()` returns: each client's commands are
 watched where Predis makes them (its command processor, where a key prefix is put on too). A
 client that only listens (`SUBSCRIBE`) or that was sent `RESET` or `QUIT` is closed as well, and
-`UNWATCH` inside `MULTI` ends nothing. What is not seen is a command that passes no such place:
+`UNWATCH` inside `MULTI` ends nothing. A client that was sent `WATCH` gets `UNWATCH` before it
+goes back to the pool, whatever ended its `WATCH` (an `EXEC` before it in one pipeline, a
+`DISCARD` that Redis refused with Predis' `exceptions` off), and is closed if that fails: one
+round trip, for those clients only. What is not seen is a command that passes no such place:
 a raw command or a command object built by hand that is sent on the client of `client()`, or
 handed to a pipeline or a transaction inside its callback (`$pipe->executeCommand(...)`). Code
 that changes its client that way calls `disconnect()` on that Predis client when it is done,

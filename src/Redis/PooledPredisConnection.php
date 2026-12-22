@@ -54,6 +54,9 @@ final class PooledPredisConnection extends PredisConnection
     /** The key of a config that names the clients its pool makes (CLIENT SETNAME). */
     public const NAME = 'cairo_client_name';
 
+    /** The client that the last command took: what boot holds or left, for carryBoot() and forgetBootClient(). */
+    private ?ClientInterface $taken = null;
+
     /**
      * @param array<string, mixed> $poolConfig the connection's config (Laravel 13's PredisConnection keeps its own $config)
      * @param (Closure(array<string, mixed>): ?Pool)|null $poolFor the pool of a config
@@ -61,6 +64,7 @@ final class PooledPredisConnection extends PredisConnection
     public function __construct(private Pool $pool, private array $poolConfig, private readonly ?Closure $poolFor = null)
     {
         parent::__construct(null, $poolConfig);
+        $this->client = new FiberClient(fn (): ClientInterface => $this->pool->get());
     }
 
     /**
@@ -76,7 +80,7 @@ final class PooledPredisConnection extends PredisConnection
      */
     public function carryBoot(): ?string
     {
-        $watch = $this->client instanceof ClientInterface ? ClientWatch::of($this->client) : null;
+        $watch = $this->taken !== null ? ClientWatch::of($this->taken) : null;
         if ($watch === null || !$watch->changed) {
             return null;
         }
@@ -101,7 +105,7 @@ final class PooledPredisConnection extends PredisConnection
         $this->pool->discard();
         $this->pool = $pool;
         $this->poolConfig = $config;
-        $this->client = null;
+        $this->taken = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
         return $watch->other;
@@ -117,11 +121,11 @@ final class PooledPredisConnection extends PredisConnection
     public function forgetBootClient(): void
     {
         $held = $this->keptBy !== self::NOBODY || $this->changed !== self::NOBODY || $this->midway !== [];
-        if ($this->client instanceof ClientInterface && $held) {
+        if ($this->taken !== null && $held) {
             $this->pool->discard();
-            $this->client->disconnect();
+            $this->taken->disconnect();
         }
-        $this->client = null;
+        $this->taken = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
     }
@@ -130,7 +134,7 @@ final class PooledPredisConnection extends PredisConnection
     public function client()
     {
         $this->keptBy = Context::current()->requestId;
-        return $this->client = $this->pool->get();
+        return $this->taken = $this->pool->get();
     }
 
     public function command($method, array $parameters = [])
@@ -143,13 +147,7 @@ final class PooledPredisConnection extends PredisConnection
         if ($watch !== null) {
             self::raw($name, $parameters, $watch);
         }
-        // Laravel's command() reads the client from this connection, which the tasks of a
-        // request share: no other fiber of the thread runs between here and there. Before
-        // Cairo's time slices none could.
-        if (function_exists('Cairo\\keepTurn')) {
-            \Cairo\keepTurn();
-        }
-        $this->client = $client;
+        $this->taken = $client;
         $fiber = spl_object_id(Context::own());
         $came = false;
         try {

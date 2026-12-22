@@ -70,6 +70,12 @@ final class ClientWatch implements ProcessorInterface
     /** The first command that changed the client otherwise (HELLO, a subscription, RESET), by its name. */
     public ?string $other = null;
 
+    /**
+     * A WATCH was made on the client since its last UNWATCH of the pool's:
+     * whatever the commands after it say, the keys may still be watched.
+     */
+    public bool $watched = false;
+
     private bool $multi = false;
 
     private bool $watching = false;
@@ -158,7 +164,7 @@ final class ClientWatch implements ProcessorInterface
                 $this->multi = true;
                 break;
             case self::WATCH:
-                $this->watching = true;
+                $this->watching = $this->watched = true;
                 break;
             case self::UNWATCH:
                 $this->unwatching = true;
