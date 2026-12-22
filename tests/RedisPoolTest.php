@@ -179,6 +179,50 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
     }
 
+    /** The same where no exception tells of the refusal: the next request's transaction finds no WATCH on its client. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('quietRefusals')]
+    public function testADiscardRefusedWithNoExceptionLeavesNoWatchBehind(string $how, string $on): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertStringContainsString('DISCARD without MULTI', $this->json("/cairo-test/redis/discard-refused/{$how}")['refused']);
+        self::assertSame(['aborted' => false], $this->json("/cairo-test/redis/tx/{$on}"));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function quietRefusals(): array
+    {
+        return ['an error reply' => ['quiet', 'quiet'], 'a raw command' => ['raw', 'pooled']];
+    }
+
+    /** A WATCH that a pipeline sent after its own MULTI and EXEC goes on: it is the request's, and ends with it. */
+    public function testAWatchSentAfterAnExecInAPipelineGoesOn(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['aborted' => true], $this->json('/cairo-test/redis/watch-after-exec/exec'));
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/watch-after-exec/leave'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
+    }
+
+    /**
+     * A command that Laravel sends once more goes to its own fiber's client again, not to
+     * the client of a task of the same request that began a MULTI meanwhile.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('retries')]
+    public function testACommandSentAgainGoesToItsOwnClient(string $how): void
+    {
+        $this->serve(4);
+        $answer = $this->json("/cairo-test/redis/retried/{$how}");
+        self::assertNotSame('QUEUED', $answer['first'], 'the command was queued in the transaction of another fiber');
+        self::assertSame(1, $answer['second'], 'the transaction ran a command of another fiber');
+        self::assertContains($answer['first'], $how === 'cut' ? ['', 'closed'] : ['mine', 'closed']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function retries(): array
+    {
+        return ['its connection closed under it' => ['cut'], 'a listener waited before it' => ['listener']];
+    }
+
     /** An EXEC that a pipeline's callback queued and never sent ends nothing: the MULTI goes on with the client. */
     public function testAnExecQueuedInAPipelineThatThrewEndsNothing(): void
     {

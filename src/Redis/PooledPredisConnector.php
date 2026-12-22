@@ -52,6 +52,13 @@ final class PooledPredisConnector implements Connector
                 if ($watch === null || $watch->changed || $watch->open()) {
                     throw new LogicException('its request changed it, or left a MULTI or a WATCH open');
                 }
+                if ($watch->watched) {
+                    // Whatever its commands since the WATCH came to: the next request's has none.
+                    if ($client->executeRaw(['UNWATCH']) !== 'OK') {
+                        throw new LogicException('it did not let go of the keys it watched');
+                    }
+                    $watch->watched = false;
+                }
             }
         );
         $pool = $poolFor($config);

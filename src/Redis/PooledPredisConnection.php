@@ -10,6 +10,7 @@ use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
 use Predis\ClientInterface;
 use Predis\Command\CommandInterface;
+use Predis\Response\ErrorInterface;
 use RuntimeException;
 
 /**
@@ -23,6 +24,10 @@ use RuntimeException;
  * after client(), or after a pipeline, a transaction or a subscription
  * that was asked for as an object. A request that ends in the middle of
  * one has its client closed, not given to the next request.
+ *
+ * Laravel's own command() finds the client through HeldClient, which asks
+ * for the calling fiber's each time: the connection is one object for the
+ * tasks of a request, and holds no client of one where another reads it.
  *
  * What a command does to its client is the client's watch to tell
  * (ClientWatch): a command that changes the client for those after it (its
@@ -51,6 +56,9 @@ final class PooledPredisConnection extends PredisConnection
      */
     private array $midway = [];
 
+    /** The client that the last command went to: boot's own, when boot is over. */
+    private ?ClientInterface $last = null;
+
     /** The key of a config that names the clients its pool makes (CLIENT SETNAME). */
     public const NAME = 'cairo_client_name';
 
@@ -60,7 +68,14 @@ final class PooledPredisConnection extends PredisConnection
      */
     public function __construct(private Pool $pool, private array $poolConfig, private readonly ?Closure $poolFor = null)
     {
-        parent::__construct(null, $poolConfig);
+        // Laravel's command() calls the client of the fiber that runs it, each time it reads it.
+        parent::__construct(new HeldClient($this), $poolConfig);
+    }
+
+    /** @internal The client that the calling fiber holds (HeldClient). */
+    public function held(): ClientInterface
+    {
+        return $this->pool->get();
     }
 
     /**
@@ -76,7 +91,7 @@ final class PooledPredisConnection extends PredisConnection
      */
     public function carryBoot(): ?string
     {
-        $watch = $this->client instanceof ClientInterface ? ClientWatch::of($this->client) : null;
+        $watch = $this->last !== null ? ClientWatch::of($this->last) : null;
         if ($watch === null || !$watch->changed) {
             return null;
         }
@@ -101,7 +116,7 @@ final class PooledPredisConnection extends PredisConnection
         $this->pool->discard();
         $this->pool = $pool;
         $this->poolConfig = $config;
-        $this->client = null;
+        $this->last = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
         return $watch->other;
@@ -117,11 +132,11 @@ final class PooledPredisConnection extends PredisConnection
     public function forgetBootClient(): void
     {
         $held = $this->keptBy !== self::NOBODY || $this->changed !== self::NOBODY || $this->midway !== [];
-        if ($this->client instanceof ClientInterface && $held) {
+        if ($this->last !== null && $held) {
             $this->pool->discard();
-            $this->client->disconnect();
+            $this->last->disconnect();
         }
-        $this->client = null;
+        $this->last = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
     }
@@ -130,7 +145,7 @@ final class PooledPredisConnection extends PredisConnection
     public function client()
     {
         $this->keptBy = Context::current()->requestId;
-        return $this->client = $this->pool->get();
+        return $this->last = $this->pool->get();
     }
 
     public function command($method, array $parameters = [])
@@ -143,18 +158,13 @@ final class PooledPredisConnection extends PredisConnection
         if ($watch !== null) {
             self::raw($name, $parameters, $watch);
         }
-        // Laravel's command() reads the client from this connection, which the tasks of a
-        // request share: no other fiber of the thread runs between here and there. Before
-        // Cairo's time slices none could.
-        if (function_exists('Cairo\\keepTurn')) {
-            \Cairo\keepTurn();
-        }
-        $this->client = $client;
+        $this->last = $client;
         $fiber = spl_object_id(Context::own());
         $came = false;
         try {
             $answer = parent::command($method, $parameters);
-            $came = true;
+            // An error that came as a reply (the client's option 'exceptions' => false) is a command that failed.
+            $came = !self::refused($name, $answer);
             return $answer;
         } finally {
             if ($came) {
@@ -207,6 +217,20 @@ final class PooledPredisConnection extends PredisConnection
             $given = $parameters[0] ?? $parameters['command'] ?? null;
             $given instanceof CommandInterface ? $watch->saw($given->getId(), $given->getArguments()) : $watch->unread();
         }
+    }
+
+    /** Redis answered the command, or one of a pipeline's, with an error. */
+    private static function refused(string $name, mixed $answer): bool
+    {
+        if ($name !== 'pipeline' || !is_array($answer)) {
+            return $answer instanceof ErrorInterface;
+        }
+        foreach ($answer as $reply) {
+            if ($reply instanceof ErrorInterface) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param array<array-key, mixed> $parameters */

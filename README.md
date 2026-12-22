@@ -204,9 +204,17 @@ changes nothing: only where the PDO and the Predis client under them come from.
 
 A Redis command takes a client and gives it back, under either setting. What goes on over
 several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `EXEC`,
-`DISCARD` or `UNWATCH` (one that Redis refuses, or that a pipeline queued and then threw, ends
-nothing), and for the rest of the request after `client()`. Each task of `Concurrency::run()`
-keeps its own: a transaction of a task's is not its request's, nor the other way round. A command that changes the client
+`DISCARD` or `UNWATCH` (one that Redis refuses, with an exception or with an error reply where
+the client's `exceptions` option is off, or that a pipeline queued and then threw, ends
+nothing), and for the rest of the request after `client()`. The commands of a pipeline count
+in their order, so a `WATCH` or a `MULTI` that it sends after an `EXEC` goes on. A client that
+was sent a `WATCH` is sent `UNWATCH` when the pool takes it back, one round trip more for such
+a client, and is closed when that is not answered with OK: the next request finds no watched
+key on its client, also after a refusal that came in a raw command's reply, which reads as any
+answer does. Each task of `Concurrency::run()`
+keeps its own: a transaction of a task's is not its request's, nor the other way round, and a
+command that Laravel sends once more (a retry after a closed connection) goes to the client of
+the task that sent it. A command that changes the client
 for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, a cluster's `READONLY`, `READWRITE`
 and `ASKING`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
@@ -579,7 +587,10 @@ and without the option they are still there.
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
 `predis/predis`): requests at once each have their own connection, more requests than
 connections take turns, a transaction keeps its connection and its rows, and one that a request
-left open ends with it. `tests/RedisKeptTest.php` checks a Redis connection that boot took
+left open ends with it. For Redis also: a `WATCH` that a pipeline sent after its own `EXEC`
+goes on for its request and ends with it, a `DISCARD` that Redis refused with no exception
+leaves no watched key to the next request, and a command that Laravel sends once more does
+not land in the `MULTI` of another task. `tests/RedisKeptTest.php` checks a Redis connection that boot took
 and an object keeps: it is pooled, fifty requests at once on one thread each read their own
 value, the database, the name and the user that boot gave it are those of its requests'
 clients, `HELLO` at boot is logged by its name, and with the pools off each request connects
