@@ -23,6 +23,8 @@ use Predis\Command\Processor\ProcessorInterface;
  * MULTI or a WATCH (EXEC, DISCARD, UNWATCH) counts once the command that
  * sent it came back (done()): one that failed, or that was made in a
  * callback that threw and never sent, leaves the client in the middle.
+ * Several commands come back at once from a pipeline: they count in the
+ * order they were made in, so a WATCH or a MULTI after an EXEC goes on.
  */
 final class ClientWatch implements ProcessorInterface
 {
@@ -80,10 +82,13 @@ final class ClientWatch implements ProcessorInterface
 
     private bool $watching = false;
 
-    /** An EXEC or a DISCARD, and an UNWATCH, made since the last command came back. */
-    private bool $ending = false;
+    /**
+     * What the client is in once every command made since the last one came
+     * back has run, in the order they were made in.
+     */
+    private bool $multiThen = false;
 
-    private bool $unwatching = false;
+    private bool $watchingThen = false;
 
     private function __construct(private readonly ?ProcessorInterface $next)
     {
@@ -161,40 +166,33 @@ final class ClientWatch implements ProcessorInterface
                 }
                 break;
             case self::MULTI:
-                $this->multi = true;
+                $this->multi = $this->multiThen = true;
                 break;
             case self::WATCH:
-                $this->watching = $this->watched = true;
+                $this->watching = $this->watchingThen = $this->watched = true;
                 break;
             case self::UNWATCH:
-                $this->unwatching = true;
+                // Inside MULTI it is queued, and the keys are let go of by the EXEC that runs it.
+                $this->watchingThen = $this->watchingThen && $this->multiThen;
                 break;
             case self::ENDS:
-                $this->ending = true;
+                $this->multiThen = $this->watchingThen = false;
                 break;
         }
     }
 
-    /**
-     * The command of the connection came back: what it ended is ended. An
-     * UNWATCH inside MULTI is queued, and the keys are let go of by the EXEC
-     * that runs it.
-     */
+    /** The command of the connection came back: what it ended is ended, and what it began after that goes on. */
     public function done(): void
     {
-        if ($this->unwatching) {
-            $this->watching = $this->watching && $this->multi;
-        }
-        if ($this->ending) {
-            $this->multi = $this->watching = false;
-        }
-        $this->ending = $this->unwatching = false;
+        $this->multi = $this->multiThen;
+        $this->watching = $this->watchingThen;
     }
 
     /** The command of the connection failed: what it would have ended goes on. */
     public function failed(): void
     {
-        $this->ending = $this->unwatching = false;
+        $this->multiThen = $this->multi;
+        $this->watchingThen = $this->watching;
     }
 
     /** A command that could not be read: it may have been any. */

@@ -204,8 +204,8 @@ Route::get('/cairo-test/redis/tx/{name?}', function (string $name = 'pooled') {
 });
 
 // A pipeline whose EXEC comes before its WATCH, and a write of the watched key: the WATCH
-// goes on after the pipeline.
-Route::get('/cairo-test/redis/pipeline-watch', function () use ($redis) {
+// goes on after the pipeline, for the request's own transaction ("exec") too.
+Route::get('/cairo-test/redis/pipeline-watch/{then?}', function (?string $then = null) use ($redis) {
     $redis()->pipeline(function ($pipe): void {
         $pipe->multi();
         $pipe->set('cairo:tx-ran', 'no');
@@ -213,15 +213,27 @@ Route::get('/cairo-test/redis/pipeline-watch', function () use ($redis) {
         $pipe->watch('cairo:watched');
     });
     $redis()->set('cairo:watched', 'changed');
-    return ['ok' => true];
+    if ($then !== 'exec') {
+        return ['ok' => true];
+    }
+    $redis()->multi();
+    $redis()->set('cairo:tx-ran', 'yes');
+    return ['aborted' => $redis()->exec() === null];
 });
 
-// discard-refused on "quiet": Predis returns the refusal, and no exception tells of it.
-Route::get('/cairo-test/redis/discard-returned', function () {
+// discard-refused on "quiet": Predis returns the refusal, and no exception tells of it. The
+// WATCH goes on for the request's own transaction ("exec").
+Route::get('/cairo-test/redis/discard-returned/{then?}', function (?string $then = null) {
     $quiet = Redis::connection('quiet');
     $quiet->watch('cairo:watched');
     $quiet->set('cairo:watched', 'changed');
-    return ['discard' => (string) $quiet->discard()];
+    $refused = (string) $quiet->discard();
+    if ($then !== 'exec') {
+        return ['discard' => $refused];
+    }
+    $quiet->multi();
+    $quiet->set('cairo:tx-ran', 'yes');
+    return ['discard' => $refused, 'aborted' => $quiet->exec() === null];
 });
 
 // The client of "no-unwatch" a request had, after a WATCH that a pipeline's EXEC seems to end.

@@ -204,9 +204,14 @@ changes nothing: only where the PDO and the Predis client under them come from.
 
 A Redis command takes a client and gives it back, under either setting. What goes on over
 several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `EXEC`,
-`DISCARD` or `UNWATCH` (one that Redis refuses, or that a pipeline queued and then threw, ends
-nothing), and for the rest of the request after `client()`. Each task of `Concurrency::run()`
-keeps its own: a transaction of a task's is not its request's, nor the other way round. A command that changes the client
+`DISCARD` or `UNWATCH` (one that Redis refuses, with an exception or with an error reply where
+the client's `exceptions` option is off, or that a pipeline queued and then threw, ends
+nothing), and for the rest of the request after `client()`. The commands of a pipeline count
+in their order, so a `WATCH` or a `MULTI` that it sends after an `EXEC` goes on for its
+request. Each task of `Concurrency::run()`
+keeps its own: a transaction of a task's is not its request's, nor the other way round, and a
+command that Laravel sends once more (after a closed connection) goes to the client of the
+task that sent it. A command that changes the client
 for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, a cluster's `READONLY`, `READWRITE`
 and `ASKING`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
@@ -217,8 +222,8 @@ transaction, and one sent on the client that `client()` returns: each client's c
 watched where Predis makes them (its command processor, where a key prefix is put on too). A
 client that only listens (`SUBSCRIBE`) or that was sent `RESET` or `QUIT` is closed as well, and
 `UNWATCH` inside `MULTI` ends nothing. A client that was sent `WATCH` gets `UNWATCH` before it
-goes back to the pool, whatever ended its `WATCH` (an `EXEC` before it in one pipeline, a
-`DISCARD` that Redis refused with Predis' `exceptions` off), and is closed if that fails: one
+goes back to the pool, whatever ended its `WATCH` (also a refusal that came in a raw command's
+reply, which reads as any answer does), and is closed if that fails: one
 round trip, for those clients only. What is not seen is a command that passes no such place:
 a raw command or a command object built by hand that is sent on the client of `client()`, or
 handed to a pipeline or a transaction inside its callback (`$pipe->executeCommand(...)`). Code
@@ -584,7 +589,10 @@ and without the option they are still there.
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
 `predis/predis`): requests at once each have their own connection, more requests than
 connections take turns, a transaction keeps its connection and its rows, and one that a request
-left open ends with it. `tests/RedisKeptTest.php` checks a Redis connection that boot took
+left open ends with it. For Redis also: a `WATCH` that goes on after a pipeline's own `EXEC`, or
+after a `DISCARD` that Redis refused in a reply, aborts its request's next transaction and
+no other request's, and a command that Laravel sends once more does not land in the `MULTI`
+of another task. `tests/RedisKeptTest.php` checks a Redis connection that boot took
 and an object keeps: it is pooled, fifty requests at once on one thread each read their own
 value, the database, the name and the user that boot gave it are those of its requests'
 clients, `HELLO` at boot is logged by its name, and with the pools off each request connects

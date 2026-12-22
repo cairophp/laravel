@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
+
 /**
  * Redis clients from pools of the thread (Cairo\Laravel\Redis). Needs a
  * Redis server (CAIRO_LARAVEL_TEST_REDIS_HOST, with _PORT and _DB beside it;
@@ -193,6 +195,28 @@ final class RedisPoolTest extends ServerCase
         $this->serve(1, '--in-flight=1');
         self::assertSame(['discard' => 'ERR DISCARD without MULTI'], $this->json('/cairo-test/redis/discard-returned'));
         self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx/quiet'));
+    }
+
+    /**
+     * A WATCH that goes on is its request's until the request ends it: the transaction that the
+     * request sends next is aborted by it, as Redis has it, on the client that watches.
+     */
+    #[DataProvider('watchesThatGoOn')]
+    public function testAWatchThatGoesOnIsItsRequestsOwn(string $path): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertTrue($this->json($path)['aborted']);
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx/quiet'));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function watchesThatGoOn(): array
+    {
+        return [
+            'after an EXEC in one pipeline' => ['/cairo-test/redis/pipeline-watch/exec'],
+            'after a DISCARD that Redis refused in a reply' => ['/cairo-test/redis/discard-returned/exec'],
+        ];
     }
 
     /** A client whose UNWATCH is refused is dropped, not given on. */

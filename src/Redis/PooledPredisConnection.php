@@ -10,6 +10,7 @@ use Closure;
 use Illuminate\Redis\Connections\PredisConnection;
 use Predis\ClientInterface;
 use Predis\Command\CommandInterface;
+use Predis\Response\ErrorInterface;
 use RuntimeException;
 
 /**
@@ -152,7 +153,8 @@ final class PooledPredisConnection extends PredisConnection
         $came = false;
         try {
             $answer = parent::command($method, $parameters);
-            $came = true;
+            // An error that came as a reply (the client's option 'exceptions' => false) is a command that failed.
+            $came = !self::refused($name, $answer);
             return $answer;
         } finally {
             if ($came) {
@@ -186,6 +188,20 @@ final class PooledPredisConnection extends PredisConnection
             unset($this->midway[spl_object_id(Context::own())]);
             $this->pool->discard();
         }
+    }
+
+    /** Redis answered the command, or one of a pipeline's, with an error. */
+    private static function refused(string $name, mixed $answer): bool
+    {
+        if ($name !== 'pipeline' || !is_array($answer)) {
+            return $answer instanceof ErrorInterface;
+        }
+        foreach ($answer as $reply) {
+            if ($reply instanceof ErrorInterface) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
