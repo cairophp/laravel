@@ -240,8 +240,9 @@ itself has what its config says. What boot did to the client that no config can 
 as the config says, and the log names the connection and the command, once for each app
 that boots. A Predis connection with the pools off is closed after boot and connects again in
 each request. A phpredis one is closed too, and when a request starts it gets a client of the
-request's own from Laravel's connector: phpredis keeps its socket in C, where every request of
-a thread would find the same one. That client connects as the request starts, whether the
+request's own from the package's connector, also when Laravel's made the connection (in a
+provider's `register()`, or through a `RedisManager` of the app's own): phpredis keeps its
+socket in C, where every request of a thread would find the same one. That client connects as the request starts, whether the
 request uses it or not (phpredis has no client that connects on its first command), so every
 request of such an app pays a connect. A phpredis connection made by hand, without a
 connector, that the app keeps stops it at boot, with its name: nothing could give its
@@ -345,7 +346,8 @@ it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to 
 `$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
 use Predis). A client for each request is many short connections to one Redis server, each of
 which leaves a socket in TIME_WAIT behind it on the closing side; a Unix socket, or Predis with
-the pools, avoids them. A phpredis connection whose config asks for `persistent` (in its entry,
+the pools, avoids them. A request's phpredis client is closed when the request ends, not when
+PHP collects it. A phpredis connection whose config asks for `persistent` (in its entry,
 its `url`, the shared `options` or its own `options`, as Laravel's connector reads them)
 connects for each request all the same: phpredis would hand a persistent socket from one
 request to the next with what the last one left on it, a `WATCH`, a name or a login. The log
@@ -586,7 +588,8 @@ clients, `HELLO` at boot is logged by its name, and with the pools off each requ
 for itself. A Predis client that boot's service keeps reads each request's own value, and a
 connection that boot sent a command on loses at most one request when the server closes its
 clients. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
-connection, and one that asks for `persistent`: a `WATCH` that a request left is not the next
+connection, closed when the request ends, and one that asks for `persistent`, taken in a
+request or kept from a provider's `register()`: a `WATCH` that a request left is not the next
 one's), are the group `phpredis`: they need a cairo binary built with phpredis, which a
 release's PHP has not, and CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
 `_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with

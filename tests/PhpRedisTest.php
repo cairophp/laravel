@@ -46,6 +46,36 @@ final class PhpRedisTest extends ServerCase
         self::assertStringNotContainsString('the phpredis connection \\"pooled\\"', $said);
     }
 
+    /**
+     * A connection that a provider's register() gave a service, whose config asks for a persistent
+     * socket: each request has a client of its own, a WATCH that a request left is not the next
+     * one's, and the log line that says so names it.
+     */
+    public function testAConnectionTakenInRegisterConnectsForEachRequest(): void
+    {
+        $this->env['CAIRO_LARAVEL_TEST_REDIS_REGISTER'] = '1';
+        $this->serve();
+        $left = $this->json('/cairo-test/phpredis/registered/leftwatch/0');
+        $this->json('/cairo-test/phpredis/pooled/touch/0');
+        $next = $this->json('/cairo-test/phpredis/registered/txn/0');
+        self::assertSame([true], $next['exec'], 'the WATCH of the request before reached this one');
+        self::assertNotSame($left['id'], $next['id']);
+        self::assertNotSame($next['id'], $this->json('/cairo-test/phpredis/registered/none/0')['id']);
+        $said = self::$server->getOutput() . self::$server->getErrorOutput();
+        self::assertStringContainsString('the phpredis connection \\"registered\\" asks for a persistent socket', $said);
+    }
+
+    /** A request's client is closed when the request ends, not once PHP collects it. */
+    public function testARequestsClientIsClosedWhenItEnds(): void
+    {
+        $this->serve();
+        foreach (range(1, 5) as $i) {
+            $this->json('/cairo-test/phpredis/pooled/none/0');
+            $this->json('/cairo-test/phpredis/persistent/none/0');
+        }
+        self::assertSame(['open' => 0], $this->json('/cairo-test/phpredis-open'));
+    }
+
     /** A kept phpredis connection with no connector, which nothing can give each request a client of, stops the server at boot. */
     public function testAKeptConnectionWithoutAConnectorIsRefused(): void
     {

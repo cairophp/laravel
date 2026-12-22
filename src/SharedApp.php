@@ -60,7 +60,8 @@ final class SharedApp
      * its client (a database, a name, a user) becomes its config, which every
      * client of its pool is made with (PooledPredisConnection::carryBoot()).
      * One that is not pooled (taken in register(), or with the pools off) is
-     * closed here too.
+     * closed here too, and a phpredis one that Laravel's own connector made
+     * connects as the package's (PhpRedisConnector::adopt()).
      *
      * @param list<object> $objects
      * @return list<PhpRedisConnection> those of phpredis, which ownClients() gives each request a client of
@@ -92,6 +93,7 @@ final class SharedApp
                             (string) $object->getName()
                         ));
                     }
+                    Redis\PhpRedisConnector::adopt($object);
                     $phpRedis[] = $object;
                 }
             }

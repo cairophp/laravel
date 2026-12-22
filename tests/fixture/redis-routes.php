@@ -242,6 +242,17 @@ if (config('database.redis.client') === 'phpredis' && extension_loaded('redis'))
         $bare = (new Illuminate\Redis\Connections\PhpRedisConnection(new \Redis()))->setName('bare');
         Route::get('/cairo-test/phpredis/bare', fn () => ['class' => $bare::class]);
     }
+    // The clients on the tests' database that are still open, counted on a client of the route's own.
+    Route::get('/cairo-test/phpredis-open', function () {
+        usleep(100_000);   // the request before closes its client after its answer was sent
+        $admin = new \Redis();
+        $admin->connect((string) getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), (int) (getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: 6379));
+        $mine = (int) $admin->client('id');
+        $db = (int) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: 15);
+        $open = array_filter($admin->client('list'), static fn (array $c): bool => (int) $c['db'] === $db && (int) $c['id'] !== $mine);
+        $admin->close();
+        return ['open' => count($open)];
+    });
     Route::get('/cairo-test/phpredis/{name}/{how}/{ms}', function (string $name, string $how, int $ms) {
         if ($how === 'late') {
             usleep(100_000);   // after the request beside it began its pause
@@ -251,7 +262,8 @@ if (config('database.redis.client') === 'phpredis' && extension_loaded('redis'))
             // its cycle collector does when it runs: here, so that one would be at hand now.
             gc_collect_cycles();
         }
-        $c = Redis::connection($name);
+        // "registered": the connection that a provider's register() gave a service (tests/fixture/register.php).
+        $c = $name === 'registered' ? app('cairo-test.registered') : Redis::connection($name);
         $id = (int) $c->executeRaw(['CLIENT', 'ID']);
         if ($how === 'leftwatch') {
             $c->client()->watch('cairo:phpredis:watched');   // and the request ends with it
