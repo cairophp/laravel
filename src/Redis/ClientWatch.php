@@ -73,9 +73,8 @@ final class ClientWatch implements ProcessorInterface
     public ?string $other = null;
 
     /**
-     * A WATCH was made on the client. Whatever became of it, the pool has the
-     * client let go of its keys before another request gets it: a refusal can
-     * come in a reply that reads as any answer does (a raw command's).
+     * A WATCH was made on the client since its last UNWATCH of the pool's:
+     * whatever the commands after it say, the keys may still be watched.
      */
     public bool $watched = false;
 

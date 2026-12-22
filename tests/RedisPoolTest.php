@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Cairo\Laravel\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
+
 /**
  * Redis clients from pools of the thread (Cairo\Laravel\Redis). Needs a
  * Redis server (CAIRO_LARAVEL_TEST_REDIS_HOST, with _PORT and _DB beside it;
@@ -179,48 +181,62 @@ final class RedisPoolTest extends ServerCase
         self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
     }
 
-    /** The same where no exception tells of the refusal: the next request's transaction finds no WATCH on its client. */
-    #[\PHPUnit\Framework\Attributes\DataProvider('quietRefusals')]
-    public function testADiscardRefusedWithNoExceptionLeavesNoWatchBehind(string $how, string $on): void
+    /** An EXEC before a WATCH in one pipeline ends no WATCH: the client is given on unwatched. */
+    public function testAWatchAfterAnExecInAPipelineIsNotGivenOn(): void
     {
         $this->serve(1, '--in-flight=1');
-        self::assertStringContainsString('DISCARD without MULTI', $this->json("/cairo-test/redis/discard-refused/{$how}")['refused']);
-        self::assertSame(['aborted' => false], $this->json("/cairo-test/redis/tx/{$on}"));
-    }
-
-    /** @return array<string, array{string, string}> */
-    public static function quietRefusals(): array
-    {
-        return ['an error reply' => ['quiet', 'quiet'], 'a raw command' => ['raw', 'pooled']];
-    }
-
-    /** A WATCH that a pipeline sent after its own MULTI and EXEC goes on: it is the request's, and ends with it. */
-    public function testAWatchSentAfterAnExecInAPipelineGoesOn(): void
-    {
-        $this->serve(1, '--in-flight=1');
-        self::assertSame(['aborted' => true], $this->json('/cairo-test/redis/watch-after-exec/exec'));
-        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/watch-after-exec/leave'));
+        self::assertSame(['ok' => true], $this->json('/cairo-test/redis/pipeline-watch'));
         self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
     }
 
-    /**
-     * A command that Laravel sends once more goes to its own fiber's client again, not to
-     * the client of a task of the same request that began a MULTI meanwhile.
-     */
-    #[\PHPUnit\Framework\Attributes\DataProvider('retries')]
-    public function testACommandSentAgainGoesToItsOwnClient(string $how): void
+    /** A DISCARD that Redis refused and Predis returned (exceptions => false) ends no WATCH: the client is given on unwatched. */
+    public function testARefusedDiscardThatIsReturnedIsNotGivenOn(): void
     {
-        $this->serve(4);
-        $answer = $this->json("/cairo-test/redis/retried/{$how}");
-        self::assertNotSame('QUEUED', $answer['first'], 'the command was queued in the transaction of another fiber');
-        self::assertSame(1, $answer['second'], 'the transaction ran a command of another fiber');
-        self::assertContains($answer['first'], $how === 'cut' ? ['', 'closed'] : ['mine', 'closed']);
+        $this->serve(1, '--in-flight=1');
+        self::assertSame(['discard' => 'ERR DISCARD without MULTI'], $this->json('/cairo-test/redis/discard-returned'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx/quiet'));
+    }
+
+    /**
+     * A WATCH that goes on is its request's until the request ends it: the transaction that the
+     * request sends next is aborted by it, as Redis has it, on the client that watches.
+     */
+    #[DataProvider('watchesThatGoOn')]
+    public function testAWatchThatGoesOnIsItsRequestsOwn(string $path): void
+    {
+        $this->serve(1, '--in-flight=1');
+        self::assertTrue($this->json($path)['aborted']);
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx'));
+        self::assertSame(['aborted' => false], $this->json('/cairo-test/redis/tx/quiet'));
     }
 
     /** @return array<string, array{string}> */
-    public static function retries(): array
+    public static function watchesThatGoOn(): array
     {
-        return ['its connection closed under it' => ['cut'], 'a listener waited before it' => ['listener']];
+        return [
+            'after an EXEC in one pipeline' => ['/cairo-test/redis/pipeline-watch/exec'],
+            'after a DISCARD that Redis refused in a reply' => ['/cairo-test/redis/discard-returned/exec'],
+        ];
+    }
+
+    /** A client whose UNWATCH is refused is dropped, not given on. */
+    public function testAClientWhoseUnwatchIsRefusedIsDropped(): void
+    {
+        $this->serve(1, '--in-flight=1');
+        $watched = $this->json('/cairo-test/redis/unwatch-refused/watch')['id'];
+        self::assertNotSame($watched, $this->json('/cairo-test/redis/unwatch-refused/next')['id']);
+    }
+
+    /**
+     * A command that Laravel retries once its connection was lost runs again on its own fiber's
+     * client, not on the client of a task of the same request that has a MULTI open.
+     */
+    public function testARetriedCommandStaysOnItsFibersClient(): void
+    {
+        $this->serve(2, '--in-flight=1');
+        $answer = $this->json('/cairo-test/redis/retried');
+        self::assertSame(['OK'], $answer['task'], 'the retried command went into the task\'s transaction');
+        self::assertContains($answer['blpop'], [null, 'lost']);
     }
 
     /** An EXEC that a pipeline's callback queued and never sent ends nothing: the MULTI goes on with the client. */

@@ -25,10 +25,6 @@ use RuntimeException;
  * that was asked for as an object. A request that ends in the middle of
  * one has its client closed, not given to the next request.
  *
- * Laravel's own command() finds the client through HeldClient, which asks
- * for the calling fiber's each time: the connection is one object for the
- * tasks of a request, and holds no client of one where another reads it.
- *
  * What a command does to its client is the client's watch to tell
  * (ClientWatch): a command that changes the client for those after it (its
  * database, its user, its name, its protocol) keeps it for the rest of the
@@ -56,11 +52,11 @@ final class PooledPredisConnection extends PredisConnection
      */
     private array $midway = [];
 
-    /** The client that the last command went to: boot's own, when boot is over. */
-    private ?ClientInterface $last = null;
-
     /** The key of a config that names the clients its pool makes (CLIENT SETNAME). */
     public const NAME = 'cairo_client_name';
+
+    /** The client that the last command took: what boot holds or left, for carryBoot() and forgetBootClient(). */
+    private ?ClientInterface $taken = null;
 
     /**
      * @param array<string, mixed> $poolConfig the connection's config (Laravel 13's PredisConnection keeps its own $config)
@@ -68,14 +64,8 @@ final class PooledPredisConnection extends PredisConnection
      */
     public function __construct(private Pool $pool, private array $poolConfig, private readonly ?Closure $poolFor = null)
     {
-        // Laravel's command() calls the client of the fiber that runs it, each time it reads it.
-        parent::__construct(new HeldClient($this), $poolConfig);
-    }
-
-    /** @internal The client that the calling fiber holds (HeldClient). */
-    public function held(): ClientInterface
-    {
-        return $this->pool->get();
+        parent::__construct(null, $poolConfig);
+        $this->client = new FiberClient(fn (): ClientInterface => $this->pool->get());
     }
 
     /**
@@ -91,7 +81,7 @@ final class PooledPredisConnection extends PredisConnection
      */
     public function carryBoot(): ?string
     {
-        $watch = $this->last !== null ? ClientWatch::of($this->last) : null;
+        $watch = $this->taken !== null ? ClientWatch::of($this->taken) : null;
         if ($watch === null || !$watch->changed) {
             return null;
         }
@@ -116,7 +106,7 @@ final class PooledPredisConnection extends PredisConnection
         $this->pool->discard();
         $this->pool = $pool;
         $this->poolConfig = $config;
-        $this->last = null;
+        $this->taken = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
         return $watch->other;
@@ -132,11 +122,11 @@ final class PooledPredisConnection extends PredisConnection
     public function forgetBootClient(): void
     {
         $held = $this->keptBy !== self::NOBODY || $this->changed !== self::NOBODY || $this->midway !== [];
-        if ($this->last !== null && $held) {
+        if ($this->taken !== null && $held) {
             $this->pool->discard();
-            $this->last->disconnect();
+            $this->taken->disconnect();
         }
-        $this->last = null;
+        $this->taken = null;
         $this->changed = $this->keptBy = self::NOBODY;
         $this->midway = [];
     }
@@ -145,7 +135,7 @@ final class PooledPredisConnection extends PredisConnection
     public function client()
     {
         $this->keptBy = Context::current()->requestId;
-        return $this->last = $this->pool->get();
+        return $this->taken = $this->pool->get();
     }
 
     public function command($method, array $parameters = [])
@@ -158,7 +148,7 @@ final class PooledPredisConnection extends PredisConnection
         if ($watch !== null) {
             self::raw($name, $parameters, $watch);
         }
-        $this->last = $client;
+        $this->taken = $client;
         $fiber = spl_object_id(Context::own());
         $came = false;
         try {
@@ -200,6 +190,20 @@ final class PooledPredisConnection extends PredisConnection
         }
     }
 
+    /** Redis answered the command, or one of a pipeline's, with an error. */
+    private static function refused(string $name, mixed $answer): bool
+    {
+        if ($name !== 'pipeline' || !is_array($answer)) {
+            return $answer instanceof ErrorInterface;
+        }
+        foreach ($answer as $reply) {
+            if ($reply instanceof ErrorInterface) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Tells the watch of the command that executeRaw() and executeCommand()
      * send: it is the one they are given, and passes no processor of the
@@ -217,20 +221,6 @@ final class PooledPredisConnection extends PredisConnection
             $given = $parameters[0] ?? $parameters['command'] ?? null;
             $given instanceof CommandInterface ? $watch->saw($given->getId(), $given->getArguments()) : $watch->unread();
         }
-    }
-
-    /** Redis answered the command, or one of a pipeline's, with an error. */
-    private static function refused(string $name, mixed $answer): bool
-    {
-        if ($name !== 'pipeline' || !is_array($answer)) {
-            return $answer instanceof ErrorInterface;
-        }
-        foreach ($answer as $reply) {
-            if ($reply instanceof ErrorInterface) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** @param array<array-key, mixed> $parameters */

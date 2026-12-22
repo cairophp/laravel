@@ -207,14 +207,11 @@ several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `
 `DISCARD` or `UNWATCH` (one that Redis refuses, with an exception or with an error reply where
 the client's `exceptions` option is off, or that a pipeline queued and then threw, ends
 nothing), and for the rest of the request after `client()`. The commands of a pipeline count
-in their order, so a `WATCH` or a `MULTI` that it sends after an `EXEC` goes on. A client that
-was sent a `WATCH` is sent `UNWATCH` when the pool takes it back, one round trip more for such
-a client, and is closed when that is not answered with OK: the next request finds no watched
-key on its client, also after a refusal that came in a raw command's reply, which reads as any
-answer does. Each task of `Concurrency::run()`
+in their order, so a `WATCH` or a `MULTI` that it sends after an `EXEC` goes on for its
+request. Each task of `Concurrency::run()`
 keeps its own: a transaction of a task's is not its request's, nor the other way round, and a
-command that Laravel sends once more (a retry after a closed connection) goes to the client of
-the task that sent it. A command that changes the client
+command that Laravel sends once more (after a closed connection) goes to the client of the
+task that sent it. A command that changes the client
 for what comes after it (`SELECT`, `AUTH`, `HELLO`, `SWAPDB`, a cluster's `READONLY`, `READWRITE`
 and `ASKING`, and `CLIENT` unless it only reads,
 as `CLIENT ID`, `INFO`, `LIST` and `GETNAME` do) keeps it for the rest of the request too, and
@@ -224,7 +221,10 @@ the same command sent by its name, and so does one in the callback of a pipeline
 transaction, and one sent on the client that `client()` returns: each client's commands are
 watched where Predis makes them (its command processor, where a key prefix is put on too). A
 client that only listens (`SUBSCRIBE`) or that was sent `RESET` or `QUIT` is closed as well, and
-`UNWATCH` inside `MULTI` ends nothing. What is not seen is a command that passes no such place:
+`UNWATCH` inside `MULTI` ends nothing. A client that was sent `WATCH` gets `UNWATCH` before it
+goes back to the pool, whatever ended its `WATCH` (also a refusal that came in a raw command's
+reply, which reads as any answer does), and is closed if that fails: one
+round trip, for those clients only. What is not seen is a command that passes no such place:
 a raw command or a command object built by hand that is sent on the client of `client()`, or
 handed to a pipeline or a transaction inside its callback (`$pipe->executeCommand(...)`). Code
 that changes its client that way calls `disconnect()` on that Predis client when it is done,
@@ -248,8 +248,9 @@ itself has what its config says. What boot did to the client that no config can 
 as the config says, and the log names the connection and the command, once for each app
 that boots. A Predis connection with the pools off is closed after boot and connects again in
 each request. A phpredis one is closed too, and when a request starts it gets a client of the
-request's own from Laravel's connector: phpredis keeps its socket in C, where every request of
-a thread would find the same one. That client connects as the request starts, whether the
+request's own from the package's connector, also when Laravel's made the connection (in a
+provider's `register()`, or through a `RedisManager` of the app's own): phpredis keeps its
+socket in C, where every request of a thread would find the same one. That client connects as the request starts, whether the
 request uses it or not (phpredis has no client that connects on its first command), so every
 request of such an app pays a connect. A phpredis connection made by hand, without a
 connector, that the app keeps stops it at boot, with its name: nothing could give its
@@ -353,7 +354,8 @@ it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to 
 `$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
 use Predis). A client for each request is many short connections to one Redis server, each of
 which leaves a socket in TIME_WAIT behind it on the closing side; a Unix socket, or Predis with
-the pools, avoids them. A phpredis connection whose config asks for `persistent` (in its entry,
+the pools, avoids them. A request's phpredis client is closed when the request ends, not when
+PHP collects it. A phpredis connection whose config asks for `persistent` (in its entry,
 its `url`, the shared `options` or its own `options`, as Laravel's connector reads them)
 connects for each request all the same: phpredis would hand a persistent socket from one
 request to the next with what the last one left on it, a `WATCH`, a name or a login. The log
@@ -587,17 +589,18 @@ and without the option they are still there.
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
 `predis/predis`): requests at once each have their own connection, more requests than
 connections take turns, a transaction keeps its connection and its rows, and one that a request
-left open ends with it. For Redis also: a `WATCH` that a pipeline sent after its own `EXEC`
-goes on for its request and ends with it, a `DISCARD` that Redis refused with no exception
-leaves no watched key to the next request, and a command that Laravel sends once more does
-not land in the `MULTI` of another task. `tests/RedisKeptTest.php` checks a Redis connection that boot took
+left open ends with it. For Redis also: a `WATCH` that goes on after a pipeline's own `EXEC`, or
+after a `DISCARD` that Redis refused in a reply, aborts its request's next transaction and
+no other request's, and a command that Laravel sends once more does not land in the `MULTI`
+of another task. `tests/RedisKeptTest.php` checks a Redis connection that boot took
 and an object keeps: it is pooled, fifty requests at once on one thread each read their own
 value, the database, the name and the user that boot gave it are those of its requests'
 clients, `HELLO` at boot is logged by its name, and with the pools off each request connects
 for itself. A Predis client that boot's service keeps reads each request's own value, and a
 connection that boot sent a command on loses at most one request when the server closes its
 clients. Its phpredis test, and `tests/PhpRedisTest.php` (a request's own phpredis
-connection, and one that asks for `persistent`: a `WATCH` that a request left is not the next
+connection, closed when the request ends, and one that asks for `persistent`, taken in a
+request or kept from a provider's `register()`: a `WATCH` that a request left is not the next
 one's), are the group `phpredis`: they need a cairo binary built with phpredis, which a
 release's PHP has not, and CI leaves that group out. They skip without `CAIRO_LARAVEL_TEST_DB_DATABASE` (with `_DRIVER`,
 `_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` beside it) and `CAIRO_LARAVEL_TEST_REDIS_HOST` (with

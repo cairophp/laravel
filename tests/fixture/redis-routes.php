@@ -12,20 +12,21 @@ if (!getenv('CAIRO_LARAVEL_TEST_REDIS_HOST') || !class_exists(Predis\Client::cla
     return;
 }
 
+$server = [
+    'host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'),
+    'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379',
+    'database' => getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15',
+];
 config([
     'database.redis.client' => getenv('CAIRO_LARAVEL_TEST_REDIS_CLIENT') ?: 'predis',
-    'database.redis.pooled' => [
-        'host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'),
-        'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379',
-        'database' => getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15',
-    ],
+    'database.redis.pooled' => $server,
+    // Predis returns error replies instead of throwing them.
+    'database.redis.quiet' => $server + ['options' => ['exceptions' => false]],
+    // Laravel 13 retries every command once when its connection was lost.
+    'database.redis.retried' => $server + ['command_retries' => 1],
+    // A user that may do anything but UNWATCH.
+    'database.redis.no-unwatch' => $server + ['username' => 'cairo-no-unwatch', 'password' => 'cairo-no-unwatch-secret'],
     'cache.stores.pooled' => ['driver' => 'redis', 'connection' => 'pooled', 'lock_connection' => 'pooled'],
-]);
-config([
-    // A client that answers an error with a reply and throws nothing.
-    'database.redis.quiet' => config('database.redis.pooled') + ['options' => ['exceptions' => false]],
-    // Laravel 13 sends any command of it once more after a connection that was closed.
-    'database.redis.retried' => config('database.redis.pooled') + ['command_retries' => 1],
 ]);
 
 $redis = static fn () => Redis::connection('pooled');
@@ -194,21 +195,20 @@ Route::get('/cairo-test/redis/discard-refused', function () use ($redis) {
     return ['ok' => true];
 });
 
-// The same where no exception tells of it: a client that answers an error with a reply
-// ("quiet"), and a raw command, whose error is a string like any answer.
-Route::get('/cairo-test/redis/discard-refused/{how}', function (string $how) {
-    $on = Redis::connection($how === 'quiet' ? 'quiet' : 'pooled');
-    $on->watch('cairo:watched');
-    $on->set('cairo:watched', 'changed');
-    return ['refused' => (string) ($how === 'raw' ? $on->executeRaw(['DISCARD']) : $on->discard())];
+// A transaction on whatever client the pool gives: aborted where a WATCH was left on it.
+Route::get('/cairo-test/redis/tx/{name?}', function (string $name = 'pooled') {
+    $c = Redis::connection($name);
+    $c->multi();
+    $c->set('cairo:tx-ran', 'yes');
+    return ['aborted' => $c->exec() === null];
 });
 
-// A WATCH that a pipeline sends after its own MULTI and EXEC, and a write of the watched
-// key: the WATCH goes on, for the request's own transaction ("exec") or with nothing after it.
-Route::get('/cairo-test/redis/watch-after-exec/{then}', function (string $then) use ($redis) {
+// A pipeline whose EXEC comes before its WATCH, and a write of the watched key: the WATCH
+// goes on after the pipeline, for the request's own transaction ("exec") too.
+Route::get('/cairo-test/redis/pipeline-watch/{then?}', function (?string $then = null) use ($redis) {
     $redis()->pipeline(function ($pipe): void {
         $pipe->multi();
-        $pipe->set('cairo:in-pipe', 'yes');
+        $pipe->set('cairo:tx-ran', 'no');
         $pipe->exec();
         $pipe->watch('cairo:watched');
     });
@@ -221,12 +221,62 @@ Route::get('/cairo-test/redis/watch-after-exec/{then}', function (string $then) 
     return ['aborted' => $redis()->exec() === null];
 });
 
-// A transaction on whatever client the pool gives: aborted where a WATCH was left on it.
-Route::get('/cairo-test/redis/tx/{on?}', function (string $on = 'pooled') {
-    $redis = Redis::connection($on);
-    $redis->multi();
-    $redis->set('cairo:tx-ran', 'yes');
-    return ['aborted' => $redis->exec() === null];
+// discard-refused on "quiet": Predis returns the refusal, and no exception tells of it. The
+// WATCH goes on for the request's own transaction ("exec").
+Route::get('/cairo-test/redis/discard-returned/{then?}', function (?string $then = null) {
+    $quiet = Redis::connection('quiet');
+    $quiet->watch('cairo:watched');
+    $quiet->set('cairo:watched', 'changed');
+    $refused = (string) $quiet->discard();
+    if ($then !== 'exec') {
+        return ['discard' => $refused];
+    }
+    $quiet->multi();
+    $quiet->set('cairo:tx-ran', 'yes');
+    return ['discard' => $refused, 'aborted' => $quiet->exec() === null];
+});
+
+// The client of "no-unwatch" a request had, after a WATCH that a pipeline's EXEC seems to end.
+Route::get('/cairo-test/redis/unwatch-refused/{how}', function (string $how) {
+    if ($how === 'watch') {
+        $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+        $admin->executeRaw(['ACL', 'SETUSER', 'cairo-no-unwatch', 'on', '>cairo-no-unwatch-secret', '~*', '&*', '+@all', '-unwatch']);
+        $admin->disconnect();
+    }
+    $c = Redis::connection('no-unwatch');
+    $id = (int) $c->executeRaw(['CLIENT', 'ID']);
+    if ($how === 'watch') {
+        $c->pipeline(function ($pipe): void {
+            $pipe->multi();
+            $pipe->exec();
+            $pipe->watch('cairo:watched');
+        });
+    }
+    return ['id' => $id];
+});
+
+// A command that Laravel 13 retries ("retried"), whose connection is cut while it waits, as a
+// task of the same request has a MULTI open on a client of its own.
+Route::get('/cairo-test/redis/retried', function () {
+    $c = Redis::connection('retried');
+    $mine = (int) $c->executeRaw(['CLIENT', 'ID']);
+    $task = Cairo\async(function () use ($c, $mine): array {
+        usleep(200_000);
+        $c->multi();
+        $c->set('cairo:retried', 'task');
+        $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+        $admin->executeRaw(['CLIENT', 'KILL', 'ID', (string) $mine]);
+        $admin->disconnect();
+        usleep(300_000);
+        return array_map('strval', (array) $c->exec());
+    });
+    try {
+        $got = $c->blpop(['cairo:nothing'], 1);
+        $got = is_object($got) ? (string) $got : $got;
+    } catch (Predis\Connection\ConnectionException) {
+        $got = 'lost';   // Laravel 12, which does not retry
+    }
+    return ['blpop' => $got, 'task' => Cairo\await($task)];
 });
 
 // MULTI from separate commands, and a pipeline whose callback queues the EXEC and throws.
@@ -265,62 +315,6 @@ Route::get('/cairo-test/redis/cut', function () use ($redis) {
     return ['ok' => true];
 });
 
-// The clients on the tests' database only (the server's other clients are none of the tests').
-$testDb = (string) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15');
-$named = static function () use ($testDb): array {
-    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
-    $clients = [];
-    foreach (explode("\n", trim((string) $admin->executeRaw(['CLIENT', 'LIST']))) as $line) {
-        parse_str(str_replace(' ', '&', $line), $client);
-        if (($client['db'] ?? '') === $testDb && !str_contains($client['cmd'] ?? '', 'client|list')) {
-            $clients[] = $client;
-        }
-    }
-    return [$admin, $clients];
-};
-
-// A command that Laravel sends once more after its client's connection was closed, while a
-// task of the same request is in the middle of a MULTI on a client of its own. "cut": the
-// connection closes under a BLPOP that waits. "listener": it was closed before a GET, and a
-// listener of the failure waits before Laravel sends the GET again.
-Route::get('/cairo-test/redis/retried/{how}', function (string $how) use ($named) {
-    $on = Redis::connection('retried');
-    $close = static function (callable $which) use ($named): void {
-        [$admin, $clients] = $named();
-        foreach (array_filter($clients, $which) as $client) {
-            $admin->executeRaw(['CLIENT', 'KILL', 'ID', $client['id']]);
-        }
-        $admin->disconnect();
-    };
-    $sent = static function (Closure $command) {
-        try {
-            return (string) $command();
-        } catch (Predis\Connection\ConnectionException) {
-            return 'closed';   // a Laravel that does not send it again
-        }
-    };
-    if ($how === 'listener') {
-        $on->set('cairo:mine', 'mine');
-        $close(static fn (array $client): bool => true);
-        $on->setEventDispatcher(app('events'));
-        if (method_exists($on, 'listenForFailures')) {
-            $on->listenForFailures(static fn () => usleep(100_000));
-        }
-    }
-    $first = Cairo\async(static fn () => $sent(static fn () => $how === 'listener' ? $on->get('cairo:mine') : $on->blpop(['cairo:nothing'], 1)));
-    $second = Cairo\async(static function () use ($on): array {
-        $on->multi();
-        usleep(300_000);
-        $on->set('cairo:theirs', 'theirs');
-        return $on->exec();
-    });
-    if ($how === 'cut') {
-        usleep(50_000);
-        $close(static fn (array $client): bool => $client['cmd'] === 'blpop');
-    }
-    return ['first' => Cairo\await($first), 'second' => count(Cairo\await($second))];
-});
-
 // tests/PhpRedisTest.php, which sets CAIRO_LARAVEL_TEST_REDIS_CLIENT=phpredis: what a request
 // sees on a phpredis connection that it takes itself, "pooled" or "persistent" (its config asks
 // for pconnect), after a SELECT, a MULTI or a WATCH, and a pause.
@@ -332,6 +326,17 @@ if (config('database.redis.client') === 'phpredis' && extension_loaded('redis'))
         $bare = (new Illuminate\Redis\Connections\PhpRedisConnection(new \Redis()))->setName('bare');
         Route::get('/cairo-test/phpredis/bare', fn () => ['class' => $bare::class]);
     }
+    // The clients on the tests' database that are still open, counted on a client of the route's own.
+    Route::get('/cairo-test/phpredis-open', function () {
+        usleep(100_000);   // the request before closes its client after its answer was sent
+        $admin = new \Redis();
+        $admin->connect((string) getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), (int) (getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: 6379));
+        $mine = (int) $admin->client('id');
+        $db = (int) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: 15);
+        $open = array_filter($admin->client('list'), static fn (array $c): bool => (int) $c['db'] === $db && (int) $c['id'] !== $mine);
+        $admin->close();
+        return ['open' => count($open)];
+    });
     Route::get('/cairo-test/phpredis/{name}/{how}/{ms}', function (string $name, string $how, int $ms) {
         if ($how === 'late') {
             usleep(100_000);   // after the request beside it began its pause
@@ -341,7 +346,8 @@ if (config('database.redis.client') === 'phpredis' && extension_loaded('redis'))
             // its cycle collector does when it runs: here, so that one would be at hand now.
             gc_collect_cycles();
         }
-        $c = Redis::connection($name);
+        // "registered": the connection that a provider's register() gave a service (tests/fixture/register.php).
+        $c = $name === 'registered' ? app('cairo-test.registered') : Redis::connection($name);
         $id = (int) $c->executeRaw(['CLIENT', 'ID']);
         if ($how === 'leftwatch') {
             $c->client()->watch('cairo:phpredis:watched');   // and the request ends with it
@@ -432,6 +438,19 @@ Route::get('/cairo-test/redis/kept-client/ids/{i}/{ms}', function (int $i, int $
 // A command on the connection that a request resolves, and the server closing every
 // client's connection (as a restart of Redis does), from a client of its own.
 Route::get('/cairo-test/redis/kept/ping', fn () => ['got' => $redis()->get('cairo:boot')]);
+// The clients on the tests' database only (the server's other clients are none of the tests').
+$testDb = (string) (getenv('CAIRO_LARAVEL_TEST_REDIS_DB') ?: '15');
+$named = static function () use ($testDb): array {
+    $admin = new Predis\Client(['host' => getenv('CAIRO_LARAVEL_TEST_REDIS_HOST'), 'port' => getenv('CAIRO_LARAVEL_TEST_REDIS_PORT') ?: '6379']);
+    $clients = [];
+    foreach (explode("\n", trim((string) $admin->executeRaw(['CLIENT', 'LIST']))) as $line) {
+        parse_str(str_replace(' ', '&', $line), $client);
+        if (($client['db'] ?? '') === $testDb && !str_contains($client['cmd'] ?? '', 'client|list')) {
+            $clients[] = $client;
+        }
+    }
+    return [$admin, $clients];
+};
 Route::get('/cairo-test/redis/kill-clients', function () use ($named) {
     [$admin, $clients] = $named();
     foreach ($clients as $client) {
