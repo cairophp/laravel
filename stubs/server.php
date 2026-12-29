@@ -13,6 +13,12 @@ declare(strict_types=1);
 use Cairo\App;
 use Cairo\Laravel\Runtime;
 
+// `php artisan serve` starts PHP's own development server with this file, because Laravel takes a
+// server.php in the app's root for its router. Laravel's router answers there, not Cairo.
+if (PHP_SAPI === 'cli-server') {
+    return require __DIR__ . '/vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php';
+}
+
 require __DIR__ . '/vendor/autoload.php';
 
 // Boots this thread's Laravel app and reads config/cairo.php.

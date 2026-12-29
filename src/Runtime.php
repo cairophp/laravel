@@ -53,6 +53,9 @@ final class Runtime
     /** Boots the Laravel app of $basePath on this thread and reads its config/cairo.php. */
     public static function boot(string $basePath): self
     {
+        if (PHP_SAPI === 'cli-server') {
+            throw new RuntimeException("`php artisan serve` runs {$basePath}/server.php, which is Cairo's: publish the new one, which leaves that command to Laravel, with `php artisan vendor:publish --tag=cairo-server --force`, or serve the app with `php artisan cairo:serve`.");
+        }
         if (!method_exists(World::class, 'keep')) {
             throw new RuntimeException('cairophp/laravel needs Cairo 0.12.0 or newer: this one has no Cairo\\World::keep().');
         }

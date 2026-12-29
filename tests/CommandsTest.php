@@ -58,6 +58,30 @@ final class CommandsTest extends ServerCase
         self::assertStringContainsString('request, statement or off', $output);
     }
 
+    /** Laravel runs a server.php in the app's root as the router of PHP's own server. */
+    public function testLaravelsOwnServeCommandServesTheAppBesideOurServerFile(): void
+    {
+        $app = $this->app();
+        [$exit, $output] = $this->artisan('cairo:install', '--force');
+        self::assertSame(0, $exit, $output);
+        $port = self::freePort();
+        $server = new Process([PHP_BINARY, 'artisan', 'serve', "--port={$port}", '--no-reload'], $app);
+        $server->start();
+        try {
+            $deadline = microtime(true) + 20;
+            do {
+                usleep(50_000);
+                $page = @file_get_contents("http://127.0.0.1:{$port}/up");
+            } while ($page === false && $server->isRunning() && microtime(true) < $deadline);
+            self::assertIsString($page, $server->getOutput() . $server->getErrorOutput());
+            self::assertStringContainsString('Application up', $page);
+            // A file of public/ is answered as it is, with no PHP.
+            self::assertStringEqualsFile("{$app}/public/robots.txt", (string) @file_get_contents("http://127.0.0.1:{$port}/robots.txt"));
+        } finally {
+            $server->stop();
+        }
+    }
+
     /** @return array{0: int, 1: string} exit code and output */
     private function artisan(string ...$arguments): array
     {
