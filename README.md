@@ -53,6 +53,9 @@ php artisan cairo:serve
 
 - `server.php` in the app's root, the Cairo declaration. `cairo:serve` runs
   `cairo serve server.php`, and so can a container or a service file, with no artisan in between.
+  `php artisan serve` still works beside it: that command takes a `server.php` in the app's root for
+  its own router, and the file hands it on to Laravel's. A file published before that gives a 500
+  there: `php artisan vendor:publish --tag=cairo-server --force` writes the new one.
   It is yours: Laravel answers from the fallback route, so routes of your own on `$http` (a
   WebSocket endpoint, a health check) and other servers on `$app` (gRPC) go next to it.
 - `config/cairo.php`, what the runtime reads when a thread boots the app.
