@@ -205,13 +205,23 @@ changes nothing: only where the PDO and the Predis client under them come from.
 | `request` | Taken at its first statement and kept until the request ends. Everything a session of the database keeps works: `SET`, temporary tables, locks |
 | `statement` | Taken for each statement and given back after it, as in Go. A transaction and a cursor keep it until they end. The requests of a thread then need as many connections as they have statements under way at once, not one each. What a session keeps between two statements is lost, so an app that counts on it stays on `request` |
 
+**Tasks and transactions.** A task that a request starts with `Cairo\async()` or `Cairo\go()`
+has the request's app and a database connection of its own, and its transactions are its own
+too: `DB::transaction()` in five tasks at once is five transactions, and `DB::afterCommit()` (or
+a job's or an event's "after commit") in a task waits for that task's commit. So a task is not
+in the transaction that its request has open: it does not see the rows the request has not
+committed, and the request's rollback leaves what the task committed. What belongs to one
+transaction stays in one task. A connection that is not pooled (`--pool=off`, `'pool' => false`,
+the ones named below) is one session for all tasks of a request: run no transactions on it in
+tasks at once.
+
 A Redis command takes a client and gives it back, under either setting. What goes on over
 several commands keeps its client: from `MULTI` or `WATCH` until Redis answers `EXEC`,
 `DISCARD` or `UNWATCH` (one that Redis refuses, with an exception or with an error reply where
 the client's `exceptions` option is off, or that a pipeline queued and then threw, ends
 nothing), and for the rest of the request after `client()`. The commands of a pipeline count
 in their order, so a `WATCH` or a `MULTI` that it sends after an `EXEC` goes on for its
-request. Each task of `Concurrency::run()`
+request. Each task of a request (`Cairo\async()`, `Cairo\go()`, `Concurrency::run()`)
 keeps its own: a transaction of a task's is not its request's, nor the other way round, and a
 command that Laravel sends once more (after a closed connection) goes to the client of the
 task that sent it. A command that changes the client
@@ -270,7 +280,7 @@ such request.
 
 A pool has twice as many connections as the thread has requests in flight, unless `--pool-max`
 names a number, and opens one only when every open one is in use: an app whose requests each
-use one connection opens `in_flight` of them. The rest is for the tasks of `Concurrency::run()`,
+use one connection opens `in_flight` of them. The rest is for the tasks of requests,
 which each take a connection of their own while their request keeps its: in a pool of
 `in_flight` connections, the tasks of requests that each had one waited for a connection that
 only the end of a request gives back, and the requests waited for their tasks, until the
@@ -355,7 +365,8 @@ given a PDO by hand, the phpredis client (not built yet), and Redis clusters. A 
 is one connection for each request's app, as Laravel makes it: the tasks of one request share
 it, and on a Cairo after 0.16.0 their commands take turns on it with nothing to set (up to 0.16.0, add
 `$app->nonBlocking(['redis'], perConnection: true)` to the app's `server.php`, or
-use Predis). A client for each request is many short connections to one Redis server, each of
+use Predis). A `MULTI` is the connection's, so commands of other tasks land in it: use Predis
+where tasks at once run Redis transactions. A client for each request is many short connections to one Redis server, each of
 which leaves a socket in TIME_WAIT behind it on the closing side; a Unix socket, or Predis with
 the pools, avoids them. A request's phpredis client is closed when the request ends, not when
 PHP collects it. A phpredis connection whose config asks for `persistent` (in its entry,
@@ -391,6 +402,10 @@ world of its own on the thread's app:
 - Nothing is serialized: a task returns its result as it is, also an object or a closure.
 - A task that throws gives the caller its own exception, once the other tasks have ended. With a
   timeout (Laravel 13) the tasks are given up and `Cairo\Context\DeadlineExceeded` is thrown.
+
+A task of `Cairo\async()` or `Cairo\go()` is lighter: it shares the request's app, with its user
+and its route, and has its own connection and transactions (see [Connection
+pools](#connection-pools)).
 
 ## Packages that support Laravel Octane
 
@@ -592,7 +607,9 @@ and without the option they are still there.
 MySQL, MariaDB or PostgreSQL database and a real Redis server (the test app then needs
 `predis/predis`): requests at once each have their own connection, more requests than
 connections take turns, a transaction keeps its connection and its rows, and one that a request
-left open ends with it. For Redis also: a `WATCH` that goes on after a pipeline's own `EXEC`, or
+left open ends with it. `tests/TaskTransactionsTest.php` checks the tasks of a request: tasks at
+once each commit their own transaction, also a nested one, what waits for a commit waits for the
+task's own, and a task gets the id of the row it inserted. For Redis also: a `WATCH` that goes on after a pipeline's own `EXEC`, or
 after a `DISCARD` that Redis refused in a reply, aborts its request's next transaction and
 no other request's, and a command that Laravel sends once more does not land in the `MULTI`
 of another task. `tests/RedisKeptTest.php` checks a Redis connection that boot took
