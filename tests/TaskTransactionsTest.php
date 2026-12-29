@@ -12,15 +12,22 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class TaskTransactionsTest extends ServerCase
 {
-    /** @return array<string, array{0: string}> how long a request keeps its connection */
+    /**
+     * How long a request keeps its connection, and how long a task computes before the others run: with
+     * the shorter time, that ends while Laravel makes the connection, and tasks have an object each.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
     public static function holds(): array
     {
-        return ['request' => ['request'], 'statement' => ['statement']];
+        return ['request' => ['request', '5ms'], 'statement' => ['statement', '5ms'],
+            'request, short slices' => ['request', '1ms'], 'statement, short slices' => ['statement', '1ms']];
     }
 
     #[DataProvider('holds')]
-    public function testTasksAtOnceEachCommitTheirOwnTransaction(string $hold): void
+    public function testTasksAtOnceEachCommitTheirOwnTransaction(string $hold, string $slice): void
     {
+        $this->env['CAIRO_TIME_SLICE'] = $slice;
         $this->serve(["--pool={$hold}"]);
         $this->json('/cairo-test/pool/reset');
         $task = [0, 1, 2, 0];

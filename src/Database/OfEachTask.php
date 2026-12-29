@@ -20,8 +20,11 @@ use WeakMap;
  */
 final class OfEachTask
 {
-    /** @param Closure(): T $first makes what a task starts with */
-    public function __construct(private readonly Closure $first)
+    /**
+     * @param Closure(): T $first makes what a task starts with
+     * @param object|null $of what the value tells of: those made for the same object are one value (none: for this object alone)
+     */
+    public function __construct(private readonly Closure $first, private readonly ?object $of = null)
     {
     }
 
@@ -33,6 +36,6 @@ final class OfEachTask
         static $tasks = null;
         $tasks ??= new WeakMap();
         $values = $tasks[Context::own()] ??= new WeakMap();
-        return $values[$this] ??= ($this->first)();
+        return $values[$this->of ?? $this] ??= ($this->first)();
     }
 }
