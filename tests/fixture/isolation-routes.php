@@ -124,19 +124,22 @@ Route::get('/cairo-test/warmed', fn () => [
 Route::get('/cairo-test/counted', fn () => ['count' => ++app('cairo-test.booted')->count]);
 Route::get('/cairo-test/fails', fn () => throw new RuntimeException('this page fails'));
 // A warm request's visitor is nobody else's: a new visitor starts a session of its own, with a
-// CSRF token of its own, and gets none of the cookies a warm request queued (Warm::forgetTheVisitor()).
+// CSRF token of its own, and gets none of the cookies a warm request queued nor the nonce of its
+// page (Warm::forgetTheVisitor()).
 Route::get('/cairo-test/visitor', function () {
-    $seen = ['token' => csrf_token(), 'warm' => session('cairo-test.warm'), 'queued' => Cookie::hasQueued('cairo-test-warm')];
+    $seen = ['token' => csrf_token(), 'warm' => session('cairo-test.warm'), 'queued' => Cookie::hasQueued('cairo-test-warm'),
+        'nonce' => Illuminate\Support\Facades\Vite::cspNonce()];
     if (request()->hasHeader('X-Cairo-Warm')) {
         session(['cairo-test.warm' => true]);
         Cookie::queue('cairo-test-warm', 'yes');
+        Illuminate\Support\Facades\Vite::useCspNonce('warm');
     }
     return $seen;
 });
 // The framework's services that a warm request made stay for every request (Warm::KEPT):
 // no request builds them again, and each request has its own values in them. A singleton of
 // the app's that a warm request made is not kept, nor one of the framework's that is not on
-// that list (Vite keeps the assets of a page): each request makes its own.
+// that list (Vite keeps the assets of a page): each request makes its own, or has boot's.
 $GLOBALS['cairo_test_built'] = [];
 $cairoTestServices = ['redirect', Illuminate\Contracts\Debug\ExceptionHandler::class, Illuminate\Foundation\Vite::class, 'cairo-test.lazy'];
 foreach ($cairoTestServices as $service) {
@@ -144,6 +147,7 @@ foreach ($cairoTestServices as $service) {
         $GLOBALS['cairo_test_built'][$service] = ($GLOBALS['cairo_test_built'][$service] ?? 0) + 1;
     });
 }
+app()->booted(static fn () => $GLOBALS['cairo_test_vite_by_boot'] = app()->resolved(Illuminate\Foundation\Vite::class));
 Route::get('/cairo-test/kept/{mark}', function (string $mark) {
     $handler = app(Illuminate\Contracts\Debug\ExceptionHandler::class);
     redirect();
@@ -153,7 +157,7 @@ Route::get('/cairo-test/kept/{mark}', function (string $mark) {
     $handler->ignore($mark);
     $built = $GLOBALS['cairo_test_built'];
     ksort($built);
-    return ['built' => $built, 'dontReport' => $dontReport];
+    return ['built' => $built, 'dontReport' => $dontReport, 'viteByBoot' => $GLOBALS['cairo_test_vite_by_boot']];
 });
 // The requests a thread answered before it served, as the app saw them: each with its mark.
 Event::listen(Illuminate\Foundation\Http\Events\RequestHandled::class, static function ($handled): void {

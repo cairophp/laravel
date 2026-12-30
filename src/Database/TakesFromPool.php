@@ -62,7 +62,9 @@ trait TakesFromPool
                 unset($this->{$name});
             }
         }
-        $this->tasks = new OfEachTask(static fn (): stdClass => (object) $first);
+        // By the pool, which has one PDO for a task: a time slice can end while Laravel makes the
+        // connection, the task that runs then makes one too, and both are of the same PDO.
+        $this->tasks = new OfEachTask(static fn (): stdClass => (object) $first, $pool);
         return $this;
     }
 

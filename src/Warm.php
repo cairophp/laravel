@@ -58,7 +58,8 @@ final class Warm
      * and nothing of a request: the ones keeps() may keep. A list and not
      * a rule, because a service of Laravel's can keep what a request did
      * in an array (Vite, the assets of a page to preload): such a service
-     * is built again for every request, as it is without this list.
+     * is built again for every request, as it is without this list, unless
+     * boot makes it.
      */
     private const KEPT = [
         'blade.compiler', 'redirect', ExceptionHandler::class, ResponseFactory::class,
@@ -206,6 +207,7 @@ final class Warm
         foreach (ObjectGraph::of($app) as $object) {
             $booted[spl_object_id($object)] = $object;
         }
+        $nonce = self::vite($before)?->cspNonce();
         $kernel = $app->make(Kernel::class);
         $failed = [];
         foreach ($paths as $path) {
@@ -235,7 +237,7 @@ final class Warm
         }
         $app->forgetScopedInstances();
         $app->resolved('auth') && $app->make('auth')->forgetGuards();
-        self::forgetTheVisitor($instances->getValue($app));
+        self::forgetTheVisitor($instances->getValue($app), $nonce);
         Facade::clearResolvedInstances();
         return $failed;
     }
@@ -281,8 +283,10 @@ final class Warm
     /**
      * The visitor of the warm requests, in the services that boot made and
      * every world starts from: the session, the cookies queued for the
-     * answer, and the assets Vite was to preload: a new visitor starts with
-     * none of it. Octane forgets the same after each request, but gives the
+     * answer, and in Vite (which boot makes from Laravel 13.50 on) the
+     * assets to preload and the page's nonce, which would be the same one
+     * on every page of an app that makes one only where there is none: a
+     * new visitor starts with none of it. Octane forgets the same after each request, but gives the
      * session a new token there, which here every world would share: the
      * session is emptied, under a new id, and each request makes its own
      * token, as it does after boot. Only what the container
@@ -290,8 +294,9 @@ final class Warm
      * would be made again here, in boot, if it were asked for.
      *
      * @param array<array-key, mixed> $instances what the container holds, by name
+     * @param string|null $nonce the one Vite had before the warm requests
      */
-    private static function forgetTheVisitor(array $instances): void
+    private static function forgetTheVisitor(array $instances, ?string $nonce): void
     {
         $session = $instances['session'] ?? null;
         if ($session instanceof SessionManager) {
@@ -306,10 +311,23 @@ final class Warm
         if ($cookies instanceof CookieJar) {
             $cookies->flushQueuedCookies();
         }
-        $vite = $instances[Vite::class] ?? null;
-        if ($vite instanceof Vite && method_exists($vite, 'flush')) {
+        $vite = self::vite($instances);
+        if ($vite === null) {
+            return;
+        }
+        if (method_exists($vite, 'flush')) {
             $vite->flush();   // Laravel 12 on
         }
+        (function () use ($nonce): void {
+            $this->nonce = $nonce;   // useCspNonce() takes no "none"
+        })->bindTo($vite, Vite::class)();
+    }
+
+    /** @param array<array-key, mixed> $instances what the container holds, by name */
+    private static function vite(array $instances): ?Vite
+    {
+        $vite = $instances[Vite::class] ?? null;
+        return $vite instanceof Vite ? $vite : null;
     }
 
     private static function request(string $path): Request

@@ -67,11 +67,12 @@ final class IsolationTest extends ServerCase
         $first = $this->json('/cairo-test/kept/first');
         $second = $this->json('/cairo-test/kept/second');
         // Made once, before the first request, and by no request since: but the app's own
-        // singleton and Vite, which each request makes again.
+        // singleton and Vite, which each request makes again, unless boot made it (Laravel 13.50).
         $handler = 'Illuminate\\Contracts\\Debug\\ExceptionHandler';
         $vite = 'Illuminate\\Foundation\\Vite';
-        self::assertSame([$handler => 1, $vite => 2, 'cairo-test.lazy' => 2, 'redirect' => 1], $first['built']);
-        self::assertSame([$handler => 1, $vite => 3, 'cairo-test.lazy' => 3, 'redirect' => 1], $second['built']);
+        $byBoot = $first['viteByBoot'];
+        self::assertSame([$handler => 1, $vite => $byBoot ? 1 : 2, 'cairo-test.lazy' => 2, 'redirect' => 1], $first['built']);
+        self::assertSame([$handler => 1, $vite => $byBoot ? 1 : 3, 'cairo-test.lazy' => 3, 'redirect' => 1], $second['built']);
         // What the warm request did to the handler every request finds; what the first did, not the second.
         self::assertContains('warm', $first['dontReport']);
         self::assertSame($first['dontReport'], $second['dontReport']);
@@ -86,8 +87,8 @@ final class IsolationTest extends ServerCase
         // Each new visitor's session is its own.
         self::assertNotSame($first['token'], $second['token']);
         self::assertSame(40, strlen($first['token']));
-        self::assertSame(['warm' => null, 'queued' => false], array_diff_key($first, ['token' => 0]));
-        self::assertSame(['warm' => null, 'queued' => false], array_diff_key($second, ['token' => 0]));
+        self::assertSame(['warm' => null, 'queued' => false, 'nonce' => null], array_diff_key($first, ['token' => 0]));
+        self::assertSame(['warm' => null, 'queued' => false, 'nonce' => null], array_diff_key($second, ['token' => 0]));
     }
 
     public function testAThreadAsksForAPageTheAppDoesNotHaveBeforeItServes(): void
