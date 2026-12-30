@@ -7,9 +7,9 @@ app: its own values for everything the app's objects and static properties hold.
 starts with the app as boot left it and leaves nothing in it. Nothing in Laravel or in a package
 is replaced or patched for it, and the app needs no Laravel Octane.
 
-It needs Cairo 0.12.0 or newer, the first release with `Cairo\World::keep()`, and 0.12.1 or newer is
-the one to run: it has a fix for requests that are stopped at their timeout. The package's tests
-run on Cairo 0.19.0. Before 1.0 a minor
+It needs Cairo 0.12.0 or newer, the first release with `Cairo\World::keep()`, and 0.21.0 or newer is
+the one to run: in older versions, requests that wait at the same time could get each other's data
+from a few of PHP's functions. The package's tests run on Cairo 0.21.0. Before 1.0 a minor
 version may change what the package's commands and configuration take.
 [cairophp/laravel-octane](https://github.com/cairophp/octane) is the driver for an app that is
 served through Laravel Octane's own commands.
